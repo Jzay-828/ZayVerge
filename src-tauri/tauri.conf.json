@@ -1,0 +1,63 @@
+{
+  "version": "1.0.0",
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "bundle": {
+    "active": true,
+    "longDescription": "ZayVerge — Author: 枝安忆",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico",
+      "icons/Assets.car"
+    ],
+    "resources": ["resources"],
+    "publisher": "枝安忆",
+    "externalBin": ["sidecar/verge-mihomo", "sidecar/verge-mihomo-alpha"],
+    "copyright": "Copyright © 枝安忆 (Based on Clash Verge Rev, GPL-3.0)",
+    "category": "DeveloperTool",
+    "shortDescription": "ZayVerge",
+    "createUpdaterArtifacts": true
+  },
+  "build": {
+    "beforeBuildCommand": "pnpm run web:build",
+    "frontendDist": "../dist",
+    "beforeDevCommand": "pnpm run web:dev",
+    "devUrl": "http://localhost:3000/",
+    "removeUnusedCommands": true
+  },
+  "productName": "ZayVerge",
+  "mainBinaryName": "ZayVerge",
+  "identifier": "io.github.zhi-anyi.zayverge",
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEI4RTM2MDhGRUQ1MzE2RDUKUldUVkZsUHRqMkRqdU9CMzAzeW1BbG1RbTE5azN6VXdFTkZQN1BLUHVXQzBiNG1ZakZsa1FKNi8K",
+      "endpoints": [
+        "https://gh-proxy.org/https://github.com/Jzay-828/ZayVerge/releases/latest/download/latest.json",
+        "https://github.com/Jzay-828/ZayVerge/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    },
+    "deep-link": {
+      "desktop": {
+        "schemes": ["zayverge"]
+      }
+    }
+  },
+  "app": {
+    "security": {
+      "capabilities": ["desktop-capability", "migrated"],
+      "assetProtocol": {
+        "enable": true,
+        "scope": {
+          "allow": ["**"],
+          "requireLiteralLeadingDot": false
+        }
+      },
+      "csp": null
+    }
+  }
+}
