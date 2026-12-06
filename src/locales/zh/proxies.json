@@ -85,6 +85,12 @@
     "messages": {
       "directMode": "直连模式"
     },
+    "contextMenu": {
+      "testDelay": "测试延迟",
+      "testBandwidth": "测真实下载速率 (5 MB)",
+      "testingBandwidth": "测速中...",
+      "copyName": "复制节点名称"
+    },
     "title": {
       "default": "代理组",
       "chainMode": "链式代理模式"
@@ -101,7 +107,10 @@
         "genericError": "更新失败: {{message}}",
         "none": "没有可更新的 provider",
         "allUpdated": "所有 provider 均已更新"
-      }
+      },
+      "bandwidthSuccess": "{{name}} 实测速率：{{mbps}} Mbps（{{mb}} MB / {{sec}}s）",
+      "bandwidthFailed": "{{name}} 带宽测速失败：{{message}}",
+      "copiedName": "已复制节点名称：{{name}}"
     }
   },
   "components": {

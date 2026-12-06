@@ -1,9 +1,24 @@
-import { GitHub, HelpOutlineRounded } from '@mui/icons-material'
-import { Box, ButtonGroup, IconButton, Grid, SvgIcon } from '@mui/material'
+import {
+  CheckRounded,
+  ContentCopyRounded,
+  GitHub,
+  HelpOutlineRounded,
+} from '@mui/icons-material'
+import {
+  Box,
+  ButtonGroup,
+  Grid,
+  IconButton,
+  Popover,
+  SvgIcon,
+  Typography,
+} from '@mui/material'
+import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { useLockFn } from 'ahooks'
+import { useRef, useState, type MouseEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { BasePage } from '@/components/base'
+import { BasePage, LiquidGlassButton } from '@/components/base'
 import SettingClash from '@/components/setting/setting-clash'
 import SettingSystem from '@/components/setting/setting-system'
 import SettingVergeAdvanced from '@/components/setting/setting-verge-advanced'
@@ -11,6 +26,8 @@ import SettingVergeBasic from '@/components/setting/setting-verge-basic'
 import { showNotice } from '@/services/notice-service'
 import { useThemeMode } from '@/services/states'
 import { openExternalUrl } from '@/utils/open-external-url'
+
+const AUTHOR_QQ = '255229174'
 
 const QqIcon = () => (
   <SvgIcon fontSize="inherit" viewBox="0 0 1024 1024">
@@ -20,6 +37,9 @@ const QqIcon = () => (
 
 const SettingPage = () => {
   const { t } = useTranslation()
+  const [qqAnchorEl, setQqAnchorEl] = useState<HTMLElement | null>(null)
+  const [qqCopied, setQqCopied] = useState(false)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const onError = (err: any) => {
     showNotice.error(err)
@@ -33,11 +53,25 @@ const SettingPage = () => {
     openExternalUrl('https://jzay-828.github.io/ZayVerge/').catch(onError),
   )
 
-  const toQqContact = useLockFn(() =>
-    openExternalUrl(
-      'https://wpa.qq.com/msgrd?v=3&uin=255229174&site=qq&menu=yes',
-    ).catch(onError),
-  )
+  const handleOpenQqPopover = (e: MouseEvent<HTMLButtonElement>) => {
+    setQqAnchorEl(e.currentTarget)
+  }
+
+  const handleCloseQqPopover = () => {
+    setQqAnchorEl(null)
+  }
+
+  const handleCopyQq = useLockFn(async () => {
+    try {
+      await writeText(AUTHOR_QQ)
+      setQqCopied(true)
+      showNotice.success(`已复制作者 QQ 号：${AUTHOR_QQ}`)
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = setTimeout(() => setQqCopied(false), 2000)
+    } catch (err) {
+      onError(err)
+    }
+  })
 
   const mode = useThemeMode()
   const isDark = mode === 'light' ? false : true
@@ -46,36 +80,138 @@ const SettingPage = () => {
     <BasePage
       title={t('settings.page.title')}
       header={
-        <ButtonGroup
-          variant="contained"
-          aria-label={t('settings.page.actionsGroupLabel')}
-        >
-          <IconButton
-            size="medium"
-            color="inherit"
-            title={t('settings.page.actions.manual')}
-            onClick={toGithubDoc}
+        <>
+          <ButtonGroup
+            variant="contained"
+            aria-label={t('settings.page.actionsGroupLabel')}
           >
-            <HelpOutlineRounded fontSize="inherit" />
-          </IconButton>
-          <IconButton
-            size="medium"
-            color="inherit"
-            title="QQ 临时会话联系作者"
-            onClick={toQqContact}
-          >
-            <QqIcon />
-          </IconButton>
+            <IconButton
+              size="medium"
+              color="inherit"
+              title={t('settings.page.actions.manual')}
+              onClick={toGithubDoc}
+            >
+              <HelpOutlineRounded fontSize="inherit" />
+            </IconButton>
+            <IconButton
+              size="medium"
+              color="inherit"
+              title="QQ 联系作者"
+              onClick={handleOpenQqPopover}
+            >
+              <QqIcon />
+            </IconButton>
 
-          <IconButton
-            size="medium"
-            color="inherit"
-            title={t('settings.page.actions.github')}
-            onClick={toGithubRepo}
+            <IconButton
+              size="medium"
+              color="inherit"
+              title={t('settings.page.actions.github')}
+              onClick={toGithubRepo}
+            >
+              <GitHub fontSize="inherit" />
+            </IconButton>
+          </ButtonGroup>
+
+          <Popover
+            open={Boolean(qqAnchorEl)}
+            anchorEl={qqAnchorEl}
+            onClose={handleCloseQqPopover}
+            anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+            transformOrigin={{ vertical: 'top', horizontal: 'right' }}
+            slotProps={{
+              paper: {
+                sx: {
+                  mt: 1,
+                  p: 1.75,
+                  minWidth: 236,
+                },
+              },
+            }}
           >
-            <GitHub fontSize="inherit" />
-          </IconButton>
-        </ButtonGroup>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1.25 }}>
+              <Box
+                sx={{
+                  width: 30,
+                  height: 30,
+                  borderRadius: '50%',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  bgcolor: 'var(--cv-accent-tint)',
+                  color: 'var(--cv-accent)',
+                  fontSize: 18,
+                  flexShrink: 0,
+                }}
+              >
+                <QqIcon />
+              </Box>
+              <Box sx={{ minWidth: 0 }}>
+                <Typography
+                  variant="subtitle2"
+                  sx={{ fontWeight: 600, lineHeight: 1.25, color: 'var(--cv-label)' }}
+                >
+                  联系作者（枝安忆）
+                </Typography>
+                <Typography
+                  variant="caption"
+                  sx={{ color: 'var(--cv-label-2)', display: 'block' }}
+                >
+                  复制 QQ 号添加好友交流反馈
+                </Typography>
+              </Box>
+            </Box>
+
+            <Box
+              sx={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 1,
+                px: 1.25,
+                py: 0.75,
+                borderRadius: 'var(--cv-r-sm)',
+                bgcolor: 'var(--cv-fill-3)',
+                border: '1px solid var(--cv-hairline-2)',
+              }}
+            >
+              <Typography
+                component="code"
+                sx={{
+                  fontFamily: 'var(--cv-font-mono)',
+                  fontSize: '0.92rem',
+                  fontWeight: 600,
+                  letterSpacing: '0.04em',
+                  color: 'var(--cv-label)',
+                  userSelect: 'text',
+                }}
+              >
+                {AUTHOR_QQ}
+              </Typography>
+              <LiquidGlassButton
+                size="sm"
+                variant="prominent"
+                onClick={handleCopyQq}
+              >
+                <Box
+                  component="span"
+                  sx={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 0.5,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {qqCopied ? (
+                    <CheckRounded sx={{ fontSize: 14 }} />
+                  ) : (
+                    <ContentCopyRounded sx={{ fontSize: 14 }} />
+                  )}
+                  {qqCopied ? '已复制' : '一键复制'}
+                </Box>
+              </LiquidGlassButton>
+            </Box>
+          </Popover>
+        </>
       }
     >
       <Grid container spacing={1.5} columns={{ xs: 6, sm: 6, md: 12 }}>

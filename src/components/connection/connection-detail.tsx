@@ -1,11 +1,34 @@
-import { Box, Button, Snackbar, useTheme } from '@mui/material'
+import {
+  AppsRounded,
+  BlockRounded,
+  BoltRounded,
+  PublicRounded,
+} from '@mui/icons-material'
+import {
+  Box,
+  Button,
+  CircularProgress,
+  Divider,
+  Snackbar,
+  Typography,
+  useTheme,
+} from '@mui/material'
 import { useLockFn } from 'ahooks'
 import dayjs from 'dayjs'
 import { useCallback, useImperativeHandle, useState, type Ref } from 'react'
 import { useTranslation } from 'react-i18next'
 import { closeConnection } from 'tauri-plugin-mihomo-api'
 
+import { useAppRefreshers } from '@/providers/app-data-context'
+import { showNotice } from '@/services/notice-service'
 import parseTraffic from '@/utils/parse-traffic'
+import {
+  applyQuickRule,
+  extractHostTarget,
+  extractProcessTarget,
+  resolvePrimaryProxyGroup,
+  type QuickRuleTarget,
+} from '@/utils/quick-rule'
 
 export interface ConnectionDetailRef {
   open: (detail: IConnectionsItem, closed: boolean) => void
@@ -129,6 +152,44 @@ const InnerConnectionDetail = ({ data, closed, onClose }: InnerProps) => {
     },
   ]
 
+  const { refreshRules } = useAppRefreshers()
+  const [applyingRule, setApplyingRule] = useState(false)
+  const hostTarget = extractHostTarget(
+    metadata.host || metadata.destinationIP || metadata.remoteDestination,
+  )
+  const processTarget = extractProcessTarget(metadata.process)
+
+  const handleQuickRule = useLockFn(
+    async (target: QuickRuleTarget, mode: 'DIRECT' | 'PROXY' | 'REJECT') => {
+      setApplyingRule(true)
+      try {
+        const policy =
+          mode === 'PROXY' ? await resolvePrimaryProxyGroup() : mode
+        const ruleLine = await applyQuickRule({
+          target,
+          policy,
+          closeConnectionId: closed ? undefined : data.id,
+        })
+        await refreshRules()
+        showNotice.success('connections.components.actions.ruleAdded', {
+          rule: ruleLine,
+        })
+        onClose?.()
+      } catch (error: any) {
+        if (error?.message === 'NO_RULES_PROFILE') {
+          showNotice.error('connections.components.actions.noRulesProfile')
+        } else {
+          showNotice.error(
+            'connections.components.actions.ruleAddFailed',
+            error,
+          )
+        }
+      } finally {
+        setApplyingRule(false)
+      }
+    },
+  )
+
   const onDelete = useLockFn(async () => closeConnection(data.id))
 
   return (
@@ -147,10 +208,128 @@ const InnerConnectionDetail = ({ data, closed, onClose }: InnerProps) => {
         </div>
       ))}
 
+      {(hostTarget || processTarget) && (
+        <>
+          <Divider sx={{ my: 1.25, borderColor: 'var(--cv-sep)' }} />
+          <Typography
+            variant="caption"
+            sx={{
+              display: 'block',
+              mb: 0.75,
+              fontWeight: 600,
+              color: 'var(--cv-label-2)',
+            }}
+          >
+            {t('connections.components.actions.quickRuleTitle')}
+          </Typography>
+          <Box
+            className="zay-quick-rule-bar"
+            sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75, mb: 1.25 }}
+          >
+            {hostTarget && (
+              <>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  disabled={applyingRule}
+                  startIcon={
+                    applyingRule ? (
+                      <CircularProgress size={12} color="inherit" />
+                    ) : (
+                      <PublicRounded sx={{ fontSize: 15 }} />
+                    )
+                  }
+                  onClick={() => handleQuickRule(hostTarget, 'DIRECT')}
+                  sx={{
+                    borderRadius: '999px',
+                    fontSize: '12px',
+                    py: 0.25,
+                    px: 1.25,
+                    textTransform: 'none',
+                  }}
+                >
+                  {t('connections.components.actions.siteDirect')}
+                </Button>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  disabled={applyingRule}
+                  startIcon={<BoltRounded sx={{ fontSize: 15 }} />}
+                  onClick={() => handleQuickRule(hostTarget, 'PROXY')}
+                  sx={{
+                    borderRadius: '999px',
+                    fontSize: '12px',
+                    py: 0.25,
+                    px: 1.25,
+                    textTransform: 'none',
+                  }}
+                >
+                  {t('connections.components.actions.siteProxy')}
+                </Button>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  color="error"
+                  disabled={applyingRule}
+                  startIcon={<BlockRounded sx={{ fontSize: 15 }} />}
+                  onClick={() => handleQuickRule(hostTarget, 'REJECT')}
+                  sx={{
+                    borderRadius: '999px',
+                    fontSize: '12px',
+                    py: 0.25,
+                    px: 1.25,
+                    textTransform: 'none',
+                  }}
+                >
+                  {t('connections.components.actions.siteReject')}
+                </Button>
+              </>
+            )}
+            {processTarget && (
+              <>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  disabled={applyingRule}
+                  startIcon={<AppsRounded sx={{ fontSize: 15 }} />}
+                  onClick={() => handleQuickRule(processTarget, 'DIRECT')}
+                  sx={{
+                    borderRadius: '999px',
+                    fontSize: '12px',
+                    py: 0.25,
+                    px: 1.25,
+                    textTransform: 'none',
+                  }}
+                >
+                  {t('connections.components.actions.appDirect')}
+                </Button>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  disabled={applyingRule}
+                  startIcon={<BoltRounded sx={{ fontSize: 15 }} />}
+                  onClick={() => handleQuickRule(processTarget, 'PROXY')}
+                  sx={{
+                    borderRadius: '999px',
+                    fontSize: '12px',
+                    py: 0.25,
+                    px: 1.25,
+                    textTransform: 'none',
+                  }}
+                >
+                  {t('connections.components.actions.appProxy')}
+                </Button>
+              </>
+            )}
+          </Box>
+        </>
+      )}
+
       {!closed && (
         <Box sx={{ textAlign: 'right' }}>
           <Button
             variant="contained"
+            size="small"
             title={t('connections.components.actions.closeConnection')}
             onClick={() => {
               onDelete()

@@ -2,6 +2,7 @@ import { CheckCircleOutlineRounded } from '@mui/icons-material'
 import {
   alpha,
   Box,
+  CircularProgress,
   ListItem,
   ListItemButton,
   ListItemIcon,
@@ -10,9 +11,11 @@ import {
   type SxProps,
   type Theme,
 } from '@mui/material'
+import { useState, type MouseEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { BaseLoading } from '@/components/base'
+import { useProxyBandwidth } from '@/hooks/use-proxy-bandwidth'
 import { useProxyDelayState } from '@/hooks/use-proxy-delay-state'
 import delayManager from '@/services/delay'
 import {
@@ -20,6 +23,8 @@ import {
   type ProxyGroupView,
   type ResolvedProxyMember,
 } from '@/types/proxy-view'
+
+import { ProxyNodeMenu } from './proxy-node-menu'
 
 interface Props {
   group: ProxyGroupView
@@ -62,6 +67,18 @@ export const ProxyItem = (props: Props) => {
     member,
     group.name,
   )
+  const { bandwidthLoading, bandwidthMbps, runBandwidthTest } =
+    useProxyBandwidth(name)
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(
+    null,
+  )
+
+  const handleContextMenu = (e: MouseEvent) => {
+    if (unresolved || isPreset) return
+    e.preventDefault()
+    e.stopPropagation()
+    setMenuPos({ top: e.clientY - 4, left: e.clientX + 2 })
+  }
 
   return (
     <ListItem sx={sx}>
@@ -70,6 +87,7 @@ export const ProxyItem = (props: Props) => {
         disabled={unresolved}
         selected={!unresolved && selected}
         onClick={unresolved ? undefined : () => onClick?.(member)}
+        onContextMenu={handleContextMenu}
         sx={[
           { borderRadius: 1 },
           ({ palette: { mode, primary } }) => {
@@ -135,10 +153,33 @@ export const ProxyItem = (props: Props) => {
         <ListItemIcon
           sx={{
             justifyContent: 'flex-end',
+            alignItems: 'center',
+            gap: 0.5,
             color: 'primary.main',
             display: isPreset ? 'none' : '',
           }}
         >
+          {!unresolved && (bandwidthLoading || bandwidthMbps !== undefined) && (
+            <Widget
+              sx={{
+                fontSize: 12,
+                fontWeight: 600,
+                fontVariantNumeric: 'tabular-nums',
+                color: 'var(--cv-accent)',
+                bgcolor: 'var(--cv-accent-tint)',
+                px: '7px',
+                py: '1px',
+                display: 'inline-flex',
+                alignItems: 'center',
+              }}
+            >
+              {bandwidthLoading ? (
+                <CircularProgress size={11} color="inherit" />
+              ) : (
+                `${bandwidthMbps}M`
+              )}
+            </Widget>
+          )}
           {!unresolved && delayValue === -2 && (
             <Widget>
               <BaseLoading />
@@ -189,6 +230,14 @@ export const ProxyItem = (props: Props) => {
           )}
         </ListItemIcon>
       </ListItemButton>
+      <ProxyNodeMenu
+        anchorPosition={menuPos}
+        nodeName={name}
+        bandwidthLoading={bandwidthLoading}
+        onClose={() => setMenuPos(null)}
+        onTestDelay={() => void onDelay()}
+        onTestBandwidth={() => void runBandwidthTest(group.name)}
+      />
     </ListItem>
   )
 }

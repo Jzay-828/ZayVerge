@@ -248,6 +248,7 @@ interface RowComponentProps {
   row: IConnectionsItem
   columns: DisplayColumn[]
   onShowDetail: (id: string) => void
+  onContextMenu?: (event: ReactMouseEvent, id: string) => void
   getSnapshot: (row: IConnectionsItem) => TableRowSnapshot
   borderColor: string
   virtualTop: number
@@ -258,6 +259,7 @@ const RowComponent = memo(
     row,
     columns,
     onShowDetail,
+    onContextMenu,
     getSnapshot,
     borderColor,
     virtualTop,
@@ -265,6 +267,15 @@ const RowComponent = memo(
     const handleClick = useCallback(
       () => onShowDetail(row.id),
       [onShowDetail, row.id],
+    )
+    const handleContextMenu = useCallback(
+      (event: ReactMouseEvent) => {
+        if (!onContextMenu) return
+        event.preventDefault()
+        event.stopPropagation()
+        onContextMenu(event, row.id)
+      },
+      [onContextMenu, row.id],
     )
     const snapshot = getSnapshot(row)
 
@@ -281,6 +292,7 @@ const RowComponent = memo(
           borderBottom: `1px solid ${borderColor}`,
         }}
         onClick={handleClick}
+        onContextMenu={handleContextMenu}
       >
         {columns.map((column) => (
           <div
@@ -312,6 +324,7 @@ const RowComponent = memo(
     prev.columns === next.columns &&
     prev.virtualTop === next.virtualTop &&
     prev.onShowDetail === next.onShowDetail &&
+    prev.onContextMenu === next.onContextMenu &&
     prev.getSnapshot === next.getSnapshot &&
     prev.borderColor === next.borderColor,
 )
@@ -319,6 +332,7 @@ const RowComponent = memo(
 interface Props {
   connections: IConnectionsItem[]
   onShowDetail: (id: string) => void
+  onContextMenu?: (event: ReactMouseEvent, id: string) => void
   columnManagerOpen: boolean
   onCloseColumnManager: () => void
 }
@@ -327,6 +341,7 @@ export const ConnectionTable = (props: Props) => {
   const {
     connections,
     onShowDetail: rawOnShowDetail,
+    onContextMenu: rawOnContextMenu,
     columnManagerOpen,
     onCloseColumnManager,
   } = props
@@ -334,6 +349,13 @@ export const ConnectionTable = (props: Props) => {
   onShowDetailRef.current = rawOnShowDetail
   const onShowDetail = useCallback(
     (id: string) => onShowDetailRef.current(id),
+    [],
+  )
+  const onContextMenuRef = useRef(rawOnContextMenu)
+  onContextMenuRef.current = rawOnContextMenu
+  const onContextMenu = useCallback(
+    (event: ReactMouseEvent, id: string) =>
+      onContextMenuRef.current?.(event, id),
     [],
   )
   const { t } = useTranslation()
@@ -874,6 +896,7 @@ export const ConnectionTable = (props: Props) => {
                       row={row}
                       columns={visibleColumns}
                       onShowDetail={onShowDetail}
+                      onContextMenu={onContextMenu}
                       getSnapshot={getRowSnapshot}
                       borderColor={borderColor}
                       virtualTop={index * ROW_HEIGHT}

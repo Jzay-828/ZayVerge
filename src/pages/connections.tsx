@@ -1,23 +1,38 @@
 import {
+  AppsRounded,
+  BlockRounded,
+  BoltRounded,
+  CloseRounded,
   DeleteForeverRounded,
+  InfoOutlined,
+  PublicRounded,
   TableChartRounded,
   TableRowsRounded,
   ViewColumnRounded,
 } from '@mui/icons-material'
 import {
   Box,
-  Button,
-  ButtonGroup,
+  Divider,
   Fab,
   IconButton,
+  ListItemIcon,
+  ListItemText,
+  Menu,
   MenuItem,
   Tooltip,
+  Typography,
   Zoom,
 } from '@mui/material'
 import { useLockFn } from 'ahooks'
-import { useCallback, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from 'react'
 import { useTranslation } from 'react-i18next'
-import { closeAllConnections } from 'tauri-plugin-mihomo-api'
+import { closeAllConnections, closeConnection } from 'tauri-plugin-mihomo-api'
 
 import {
   BaseEmpty,
@@ -43,8 +58,17 @@ import { useConnectionData } from '@/hooks/use-connection-data'
 import { useConnectionSetting } from '@/hooks/use-connection-setting'
 import { useTrafficData } from '@/hooks/use-traffic-data'
 import { useVisibility } from '@/hooks/use-visibility'
+import { useAppRefreshers } from '@/providers/app-data-context'
 import { mutate } from '@/services/mutate'
+import { showNotice } from '@/services/notice-service'
 import parseTraffic from '@/utils/parse-traffic'
+import {
+  applyQuickRule,
+  extractHostTarget,
+  extractProcessTarget,
+  resolvePrimaryProxyGroup,
+  type QuickRuleTarget,
+} from '@/utils/quick-rule'
 
 type OrderFunc = (list: IConnectionsItem[]) => IConnectionsItem[]
 
@@ -134,6 +158,74 @@ const ConnectionsPage = () => {
   )
 
   const detailRef = useRef<ConnectionDetailRef>(null!)
+  const { refreshRules } = useAppRefreshers()
+  const [contextMenu, setContextMenu] = useState<{
+    mouseX: number
+    mouseY: number
+    connection: IConnectionsItem
+  } | null>(null)
+
+  const handleRowContextMenu = useCallback(
+    (event: ReactMouseEvent, id: string) => {
+      const connection = filterConn.find((item) => item.id === id)
+      if (!connection) return
+      setContextMenu({
+        mouseX: event.clientX + 2,
+        mouseY: event.clientY - 4,
+        connection,
+      })
+    },
+    [filterConn],
+  )
+
+  const closeContextMenu = useCallback(() => {
+    setContextMenu(null)
+  }, [])
+
+  const handleContextQuickRule = useLockFn(
+    async (
+      connection: IConnectionsItem,
+      target: QuickRuleTarget,
+      mode: 'DIRECT' | 'PROXY' | 'REJECT',
+    ) => {
+      closeContextMenu()
+      try {
+        const policy =
+          mode === 'PROXY' ? await resolvePrimaryProxyGroup() : mode
+        const ruleLine = await applyQuickRule({
+          target,
+          policy,
+          closeConnectionId:
+            connectionsType === 'closed' ? undefined : connection.id,
+        })
+        await refreshRules()
+        showNotice.success('connections.components.actions.ruleAdded', {
+          rule: ruleLine,
+        })
+      } catch (error: any) {
+        if (error?.message === 'NO_RULES_PROFILE') {
+          showNotice.error('connections.components.actions.noRulesProfile')
+        } else {
+          showNotice.error(
+            'connections.components.actions.ruleAddFailed',
+            error,
+          )
+        }
+      }
+    },
+  )
+
+  const contextHostTarget = useMemo(() => {
+    if (!contextMenu) return null
+    const { host, destinationIP, remoteDestination } =
+      contextMenu.connection.metadata
+    return extractHostTarget(host || destinationIP || remoteDestination)
+  }, [contextMenu])
+
+  const contextProcessTarget = useMemo(() => {
+    if (!contextMenu) return null
+    return extractProcessTarget(contextMenu.connection.metadata.process)
+  }, [contextMenu])
 
   const selectConnectionsType = useCallback(
     (type: 'active' | 'closed') => {
@@ -300,6 +392,7 @@ const ConnectionsPage = () => {
         <ConnectionTable
           connections={filterConn}
           onShowDetail={showDetailById}
+          onContextMenu={handleRowContextMenu}
           columnManagerOpen={isColumnManagerOpen}
           onCloseColumnManager={() => setIsColumnManagerOpen(false)}
         />
@@ -313,6 +406,7 @@ const ConnectionsPage = () => {
               row={displayRows[i]}
               closed={connectionsType === 'closed'}
               onShowDetail={showDetailById}
+              onContextMenu={handleRowContextMenu}
             />
           )}
           style={{
@@ -323,6 +417,168 @@ const ConnectionsPage = () => {
           }}
         />
       )}
+      <Menu
+        open={contextMenu !== null}
+        onClose={closeContextMenu}
+        anchorReference="anchorPosition"
+        anchorPosition={
+          contextMenu !== null
+            ? { top: contextMenu.mouseY, left: contextMenu.mouseX }
+            : undefined
+        }
+      >
+        {contextMenu && (
+          <Box
+            sx={{
+              px: 1.5,
+              py: 0.5,
+              maxWidth: 260,
+              pointerEvents: 'none',
+            }}
+          >
+            <Typography
+              variant="caption"
+              noWrap
+              sx={{
+                display: 'block',
+                fontWeight: 600,
+                color: 'var(--cv-label-2)',
+              }}
+            >
+              {contextHostTarget?.display ||
+                contextProcessTarget?.display ||
+                t('connections.components.actions.quickRuleTitle')}
+            </Typography>
+          </Box>
+        )}
+        {contextMenu && contextHostTarget && (
+          <Divider />
+        )}
+        {contextMenu && contextHostTarget && (
+          <MenuItem
+            onClick={() =>
+              handleContextQuickRule(
+                contextMenu.connection,
+                contextHostTarget,
+                'DIRECT',
+              )
+            }
+          >
+            <ListItemIcon sx={{ minWidth: 28 }}>
+              <PublicRounded fontSize="small" />
+            </ListItemIcon>
+            <ListItemText
+              primary={t('connections.components.actions.siteDirect')}
+            />
+          </MenuItem>
+        )}
+        {contextMenu && contextHostTarget && (
+          <MenuItem
+            onClick={() =>
+              handleContextQuickRule(
+                contextMenu.connection,
+                contextHostTarget,
+                'PROXY',
+              )
+            }
+          >
+            <ListItemIcon sx={{ minWidth: 28 }}>
+              <BoltRounded fontSize="small" />
+            </ListItemIcon>
+            <ListItemText
+              primary={t('connections.components.actions.siteProxy')}
+            />
+          </MenuItem>
+        )}
+        {contextMenu && contextHostTarget && (
+          <MenuItem
+            onClick={() =>
+              handleContextQuickRule(
+                contextMenu.connection,
+                contextHostTarget,
+                'REJECT',
+              )
+            }
+          >
+            <ListItemIcon sx={{ minWidth: 28 }}>
+              <BlockRounded fontSize="small" />
+            </ListItemIcon>
+            <ListItemText
+              primary={t('connections.components.actions.siteReject')}
+            />
+          </MenuItem>
+        )}
+        {contextMenu && contextProcessTarget && <Divider />}
+        {contextMenu && contextProcessTarget && (
+          <MenuItem
+            onClick={() =>
+              handleContextQuickRule(
+                contextMenu.connection,
+                contextProcessTarget,
+                'DIRECT',
+              )
+            }
+          >
+            <ListItemIcon sx={{ minWidth: 28 }}>
+              <AppsRounded fontSize="small" />
+            </ListItemIcon>
+            <ListItemText
+              primary={`${t('connections.components.actions.appDirect')} (${contextProcessTarget.display})`}
+            />
+          </MenuItem>
+        )}
+        {contextMenu && contextProcessTarget && (
+          <MenuItem
+            onClick={() =>
+              handleContextQuickRule(
+                contextMenu.connection,
+                contextProcessTarget,
+                'PROXY',
+              )
+            }
+          >
+            <ListItemIcon sx={{ minWidth: 28 }}>
+              <BoltRounded fontSize="small" />
+            </ListItemIcon>
+            <ListItemText
+              primary={`${t('connections.components.actions.appProxy')} (${contextProcessTarget.display})`}
+            />
+          </MenuItem>
+        )}
+        {contextMenu && <Divider />}
+        {contextMenu && (
+          <MenuItem
+            onClick={() => {
+              const id = contextMenu.connection.id
+              closeContextMenu()
+              showDetailById(id)
+            }}
+          >
+            <ListItemIcon sx={{ minWidth: 28 }}>
+              <InfoOutlined fontSize="small" />
+            </ListItemIcon>
+            <ListItemText
+              primary={t('connections.components.actions.viewDetail')}
+            />
+          </MenuItem>
+        )}
+        {contextMenu && connectionsType === 'active' && (
+          <MenuItem
+            onClick={() => {
+              const id = contextMenu.connection.id
+              closeContextMenu()
+              void closeConnection(id)
+            }}
+          >
+            <ListItemIcon sx={{ minWidth: 28 }}>
+              <CloseRounded fontSize="small" />
+            </ListItemIcon>
+            <ListItemText
+              primary={t('connections.components.actions.closeConnection')}
+            />
+          </MenuItem>
+        )}
+      </Menu>
       <ConnectionDetail ref={detailRef} />
       <Zoom
         in={connectionsType === 'closed' && filterConn.length > 0}

@@ -7,8 +7,18 @@ export interface TranslationResources {
       components: {
         actions: {
           active: string
+          appDirect: string
+          appProxy: string
           closeConnection: string
           closed: string
+          noRulesProfile: string
+          quickRuleTitle: string
+          ruleAdded: string
+          ruleAddFailed: string
+          siteDirect: string
+          siteProxy: string
+          siteReject: string
+          viewDetail: string
         }
         columnManager: {
           dragHandle: string
@@ -504,6 +514,9 @@ export interface TranslationResources {
       }
       feedback: {
         notifications: {
+          bandwidthFailed: string
+          bandwidthSuccess: string
+          copiedName: string
           provider: {
             allUpdated: string
             genericError: string
@@ -538,6 +551,12 @@ export interface TranslationResources {
           minimumNodes: string
           minimumNodesHint: string
           warning: string
+        }
+        contextMenu: {
+          copyName: string
+          testBandwidth: string
+          testDelay: string
+          testingBandwidth: string
         }
         empty: {
           actions: {
@@ -1603,12 +1622,46 @@ export interface TranslationResources {
       unlock: {
         page: {
           actions: {
+            checkupAll: string
+            disableIpv6: string
+            hideDetails: string
+            showDetails: string
             testing: string
+          }
+          aiStatus: {
+            Available: string
+            Blocked: string
+            Failed: string
+            Pending: string
+            Risky: string
           }
           empty: string
           messages: {
             detectionFailedWithName: string
             detectionTimeout: string
+            ipv6Disabled: string
+          }
+          sections: {
+            ai: string
+            media: string
+          }
+          summary: {
+            aiReady: string
+            attentionTitle: string
+            detailsDns: string
+            detailsExitIp: string
+            detailsIpv6: string
+            detailsIpv6Clean: string
+            detailsIsp: string
+            detailsTun: string
+            disabled: string
+            enabled: string
+            exitUnknown: string
+            healthyTitle: string
+            idleTitle: string
+            leakClean: string
+            leakRisk: string
+            runningTitle: string
           }
           title: string
         }

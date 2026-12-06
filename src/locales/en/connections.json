@@ -24,7 +24,17 @@
     "actions": {
       "active": "Active",
       "closed": "Closed",
-      "closeConnection": "Close Connection"
+      "closeConnection": "Close Connection",
+      "viewDetail": "View Details",
+      "quickRuleTitle": "Quick Routing",
+      "siteDirect": "Direct this site",
+      "siteProxy": "Proxy this site",
+      "siteReject": "Block this site",
+      "appDirect": "Direct this app",
+      "appProxy": "Proxy this app",
+      "ruleAdded": "Rule applied: {{rule}}",
+      "ruleAddFailed": "Failed to add routing rule",
+      "noRulesProfile": "Active profile has no extension rules file"
     },
     "columnManager": {
       "title": "Columns",

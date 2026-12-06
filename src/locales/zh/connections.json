@@ -24,7 +24,17 @@
     "actions": {
       "active": "活跃",
       "closed": "已关闭",
-      "closeConnection": "关闭连接"
+      "closeConnection": "关闭连接",
+      "viewDetail": "查看详情",
+      "quickRuleTitle": "快捷分流",
+      "siteDirect": "让此网站直连",
+      "siteProxy": "让此网站强制代理",
+      "siteReject": "拦截此网站",
+      "appDirect": "让此软件直连",
+      "appProxy": "让此软件强制代理",
+      "ruleAdded": "已生效分流规则：{{rule}}",
+      "ruleAddFailed": "添加分流规则失败",
+      "noRulesProfile": "当前订阅未启用扩展规则，无法写入快捷规则"
     },
     "columnManager": {
       "title": "列设置",

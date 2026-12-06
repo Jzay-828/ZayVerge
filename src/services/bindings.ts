@@ -230,9 +230,48 @@ export const commands = {
     __TAURI_INVOKE<UnlockItem[]>('check_media_unlock', { onComplete }),
   checkMediaUnlockItem: (name: string) =>
     __TAURI_INVOKE<UnlockItem>('check_media_unlock_item', { name }),
+  checkNetworkDiagnostics: () =>
+    __TAURI_INVOKE<NetworkDiagnostics>('check_network_diagnostics'),
+  testProxyBandwidth: (groupName: string, nodeName: string) =>
+    __TAURI_INVOKE<ProxyBandwidthResult>('test_proxy_bandwidth', {
+      groupName,
+      nodeName,
+    }),
 }
 
 /* Types */
+export type AiServiceCheck = {
+  name: string
+  status: string
+  region: string | null
+  latency_ms: number | null
+  detail: string
+  check_time: string
+}
+
+export type NetworkDiagnostics = {
+  exit_ip: string | null
+  country: string | null
+  country_code: string | null
+  city: string | null
+  isp: string | null
+  asn: string | null
+  ipv6_enabled_in_clash: boolean
+  ipv6_direct_exposed: boolean
+  direct_ipv6: string | null
+  tun_enabled: boolean
+  dns_enhanced_mode: string | null
+  ai_checks: AiServiceCheck[]
+  check_time: string
+}
+
+export type ProxyBandwidthResult = {
+  node_name: string
+  mbps: number
+  bytes: number
+  duration_ms: number
+  source: string
+}
 export type AutoProxy = {
   enable: boolean
   url: string

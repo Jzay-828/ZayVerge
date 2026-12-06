@@ -2,9 +2,15 @@ import {
   AccessTimeOutlined,
   CancelOutlined,
   CheckCircleOutlined,
+  ExpandLessRounded,
+  ExpandMoreRounded,
   HelpOutlined,
   PendingOutlined,
   RefreshRounded,
+  ShieldOutlined,
+  VisibilityOffRounded,
+  VisibilityRounded,
+  WarningAmberRounded,
 } from '@mui/icons-material'
 import {
   Box,
@@ -12,8 +18,10 @@ import {
   Card,
   Chip,
   CircularProgress,
+  Collapse,
   Divider,
   Grid,
+  IconButton,
   Tooltip,
   Typography,
   alpha,
@@ -21,19 +29,59 @@ import {
 } from '@mui/material'
 import { Channel } from '@tauri-apps/api/core'
 import { useLockFn } from 'ahooks'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { BaseEmpty, BasePage } from '@/components/base'
+import { BaseEmpty, BasePage, LiquidGlassButton } from '@/components/base'
 import {
   checkMediaUnlock,
   checkMediaUnlockItem,
+  checkNetworkDiagnostics,
   getUnlockItems,
+  patchClashConfig,
+  type AiServiceCheck,
+  type NetworkDiagnostics,
   type UnlockItem,
 } from '@/services/cmds'
 import { showNotice } from '@/services/notice-service'
 
 const UNLOCK_RESULTS_STORAGE_KEY = 'clash_verge_unlock_results'
+const DIAG_RESULTS_STORAGE_KEY = 'zayverge_network_diag_results'
+
+const DEFAULT_AI_CHECKS: AiServiceCheck[] = [
+  {
+    name: 'Claude',
+    status: 'Pending',
+    region: null,
+    latency_ms: null,
+    detail: '',
+    check_time: '',
+  },
+  {
+    name: 'OpenAI / Codex',
+    status: 'Pending',
+    region: null,
+    latency_ms: null,
+    detail: '',
+    check_time: '',
+  },
+  {
+    name: 'Google Gemini',
+    status: 'Pending',
+    region: null,
+    latency_ms: null,
+    detail: '',
+    check_time: '',
+  },
+  {
+    name: 'GitHub / Copilot',
+    status: 'Pending',
+    region: null,
+    latency_ms: null,
+    detail: '',
+    check_time: '',
+  },
+]
 
 const STATUS_LABEL_KEYS: Record<string, string> = {
   Pending: 'tests.statuses.test.pending',
@@ -49,8 +97,15 @@ const STATUS_LABEL_KEYS: Record<string, string> = {
   'Failed (Network Connection)': 'tests.statuses.test.failedNetwork',
 }
 
-const normalizeUnlockName = (name: string) => name.trim().toLowerCase()
+const AI_STATUS_LABEL_KEYS: Record<string, string> = {
+  Available: 'tests.unlock.page.aiStatus.Available',
+  Blocked: 'tests.unlock.page.aiStatus.Blocked',
+  Risky: 'tests.unlock.page.aiStatus.Risky',
+  Failed: 'tests.unlock.page.aiStatus.Failed',
+  Pending: 'tests.unlock.page.aiStatus.Pending',
+}
 
+const normalizeUnlockName = (name: string) => name.trim().toLowerCase()
 const getStatusPriority = (status: string) => (status === 'Pending' ? 0 : 1)
 const mergeOptionalFields = (preferred: UnlockItem, fallback: UnlockItem) => ({
   ...preferred,
@@ -89,6 +144,25 @@ const dedupeUnlockItems = (items: UnlockItem[]) => {
   return Array.from(map.values())
 }
 
+const countryCodeToFlag = (code?: string | null) => {
+  if (!code || code.length !== 2) return ''
+  const upper = code.toUpperCase()
+  return String.fromCodePoint(
+    ...Array.from(upper).map((char) => 127397 + char.charCodeAt(0)),
+  )
+}
+
+const maskIp = (ip?: string | null) => {
+  if (!ip) return '--'
+  if (ip.includes(':')) {
+    const parts = ip.split(':')
+    return `${parts.slice(0, 2).join(':')}:••••:${parts.slice(-1)[0]}`
+  }
+  const parts = ip.split('.')
+  if (parts.length === 4) return `${parts[0]}.${parts[1]}.•••.${parts[3]}`
+  return ip
+}
+
 const UnlockPage = () => {
   const { t } = useTranslation()
   const theme = useTheme()
@@ -96,13 +170,34 @@ const UnlockPage = () => {
   const [unlockItems, setUnlockItems] = useState<UnlockItem[]>([])
   const unlockItemsRef = useRef<UnlockItem[]>([])
   const [isCheckingAll, setIsCheckingAll] = useState(false)
+  const [isCheckingDiag, setIsCheckingDiag] = useState(false)
   const [loadingItems, setLoadingItems] = useState<string[]>([])
+  const [showTechDetails, setShowTechDetails] = useState(false)
+  const [showExitIp, setShowExitIp] = useState(false)
+  const [diagnostics, setDiagnostics] = useState<NetworkDiagnostics | null>(
+    () => {
+      try {
+        const raw = localStorage.getItem(DIAG_RESULTS_STORAGE_KEY)
+        return raw ? (JSON.parse(raw) as NetworkDiagnostics) : null
+      } catch {
+        return null
+      }
+    },
+  )
 
   const saveResultsToStorage = (items: UnlockItem[]) => {
     try {
       localStorage.setItem(UNLOCK_RESULTS_STORAGE_KEY, JSON.stringify(items))
     } catch (err) {
       console.error('Failed to save results to storage:', err)
+    }
+  }
+
+  const saveDiagnosticsToStorage = (diag: NetworkDiagnostics) => {
+    try {
+      localStorage.setItem(DIAG_RESULTS_STORAGE_KEY, JSON.stringify(diag))
+    } catch (err) {
+      console.error('Failed to save diagnostics to storage:', err)
     }
   }
 
@@ -139,8 +234,21 @@ const UnlockPage = () => {
     })()
   }, [])
 
-  // 执行全部项目检测
-  const checkAllMedia = useLockFn(async () => {
+  const runDiagnosticsOnly = useLockFn(async () => {
+    setIsCheckingDiag(true)
+    try {
+      const diag = await checkNetworkDiagnostics()
+      setDiagnostics(diag)
+      saveDiagnosticsToStorage(diag)
+    } catch (err: any) {
+      showNotice.error('tests.unlock.page.messages.detectionTimeout', err)
+    } finally {
+      setIsCheckingDiag(false)
+    }
+  })
+
+  // 一键体检：并行执行网络/AI体检与流媒体解锁检测
+  const checkAll = useLockFn(async () => {
     const onComplete = new Channel<UnlockItem>((result) => {
       const updatedItems = unlockItemsRef.current.map((item) =>
         item.name === result.name ? result : item,
@@ -152,23 +260,39 @@ const UnlockPage = () => {
 
     try {
       setIsCheckingAll(true)
-      setLoadingItems(unlockItems.map((item) => item.name))
-      const result = await checkMediaUnlock(onComplete)
-      const sortedItems = result.sort((a, b) => a.name.localeCompare(b.name))
+      setIsCheckingDiag(true)
+      setLoadingItems(unlockItemsRef.current.map((item) => item.name))
 
-      unlockItemsRef.current = sortedItems
-      setUnlockItems(sortedItems)
-      saveResultsToStorage(sortedItems)
+      const diagPromise = checkNetworkDiagnostics()
+        .then((diag) => {
+          setDiagnostics(diag)
+          saveDiagnosticsToStorage(diag)
+        })
+        .catch((err) => {
+          console.error('Failed to check network diagnostics:', err)
+        })
+        .finally(() => {
+          setIsCheckingDiag(false)
+        })
+
+      const mediaPromise = checkMediaUnlock(onComplete).then((result) => {
+        const sortedItems = result.sort((a, b) => a.name.localeCompare(b.name))
+        unlockItemsRef.current = sortedItems
+        setUnlockItems(sortedItems)
+        saveResultsToStorage(sortedItems)
+      })
+
+      await Promise.all([diagPromise, mediaPromise])
     } catch (err: any) {
       showNotice.error('tests.unlock.page.messages.detectionTimeout', err)
       console.error('Failed to check media unlock:', err)
     } finally {
       setLoadingItems([])
       setIsCheckingAll(false)
+      setIsCheckingDiag(false)
     }
   })
 
-  // 检测单个流媒体服务
   const checkSingleMedia = async (name: string) => {
     setLoadingItems((items) => [...items, name])
     try {
@@ -192,17 +316,25 @@ const UnlockPage = () => {
     }
   }
 
-  // 状态颜色
+  const handleDisableIpv6 = useLockFn(async () => {
+    try {
+      await patchClashConfig({ ipv6: false })
+      showNotice.success('tests.unlock.page.messages.ipv6Disabled')
+      await runDiagnosticsOnly()
+    } catch (err: any) {
+      showNotice.error(err)
+    }
+  })
+
   const getStatusColor = (status: string) => {
     if (status === 'Pending') return 'default'
-    if (status === 'Yes') return 'success'
-    if (status === 'No') return 'error'
+    if (status === 'Yes' || status === 'Available') return 'success'
+    if (status === 'No' || status === 'Blocked') return 'error'
     if (status === 'Soon' || status === 'Risky') return 'warning'
     if (status.includes('Failed')) return 'error'
     if (status === 'Completed') return 'info'
     if (
       status === 'Disallowed ISP' ||
-      status === 'Blocked' ||
       status === 'Unsupported Country/Region'
     ) {
       return 'error'
@@ -210,197 +342,595 @@ const UnlockPage = () => {
     return 'default'
   }
 
-  // 状态图标
   const getStatusIcon = (status: string) => {
     if (status === 'Pending') return <PendingOutlined />
-    if (status === 'Yes') return <CheckCircleOutlined />
-    if (status === 'No') return <CancelOutlined />
+    if (status === 'Yes' || status === 'Available')
+      return <CheckCircleOutlined />
+    if (status === 'No' || status === 'Blocked') return <CancelOutlined />
     if (status === 'Soon') return <AccessTimeOutlined />
+    if (status === 'Risky') return <WarningAmberRounded />
     return <HelpOutlined />
   }
 
-  // 边框色
-  const getStatusBorderColor = (status: string) => {
-    if (status === 'Yes') return theme.palette.success.main
-    if (status === 'No') return theme.palette.error.main
-    if (status === 'Soon' || status === 'Risky')
-      return theme.palette.warning.main
-    if (status.includes('Failed')) return theme.palette.error.main
-    if (status === 'Completed') return theme.palette.info.main
-    return theme.palette.divider
-  }
+  const aiChecks = diagnostics?.ai_checks ?? DEFAULT_AI_CHECKS
 
-  const isDark = theme.palette.mode === 'dark'
+  const aiStats = useMemo(() => {
+    const total = aiChecks.length
+    const ok = aiChecks.filter((item) => item.status === 'Available').length
+    const hasRun = aiChecks.some((item) => item.status !== 'Pending')
+    return { total, ok, hasRun }
+  }, [aiChecks])
+
+  const exitLabel = useMemo(() => {
+    if (!diagnostics?.country_code && !diagnostics?.country) {
+      return t('tests.unlock.page.summary.exitUnknown')
+    }
+    const flag = countryCodeToFlag(diagnostics.country_code)
+    const location = [
+      diagnostics.country_code || diagnostics.country,
+      diagnostics.city,
+    ]
+      .filter(Boolean)
+      .join(' · ')
+    return `${flag ? `${flag} ` : ''}${location}`
+  }, [diagnostics, t])
+
+  const isBusy = isCheckingAll || isCheckingDiag || loadingItems.length > 0
 
   return (
     <BasePage
       title={t('tests.unlock.page.title')}
       header={
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-          <Button
-            variant="contained"
-            size="small"
-            disabled={
-              unlockItems.length === 0 ||
-              isCheckingAll ||
-              loadingItems.length > 0
-            }
-            onClick={checkAllMedia}
-            startIcon={
-              isCheckingAll ? (
-                <CircularProgress size={16} color="inherit" />
-              ) : (
-                <RefreshRounded />
-              )
-            }
+          <LiquidGlassButton
+            size="sm"
+            variant="prominent"
+            disabled={isBusy}
+            onClick={checkAll}
           >
-            {isCheckingAll
-              ? t('tests.unlock.page.actions.testing')
-              : t('tests.page.actions.testAll')}
-          </Button>
+            <Box
+              component="span"
+              sx={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 0.75,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {isCheckingAll || isCheckingDiag ? (
+                <CircularProgress size={14} color="inherit" />
+              ) : (
+                <RefreshRounded sx={{ fontSize: 16 }} />
+              )}
+              {isCheckingAll || isCheckingDiag
+                ? t('tests.unlock.page.actions.testing')
+                : t('tests.unlock.page.actions.checkupAll')}
+            </Box>
+          </LiquidGlassButton>
         </Box>
       }
     >
-      {unlockItems.length === 0 ? (
-        <Box
-          sx={{
-            display: 'flex',
-            justifyContent: 'center',
-            alignItems: 'center',
-            height: '50%',
-          }}
-        >
-          <BaseEmpty textKey="tests.unlock.page.empty" />
-        </Box>
-      ) : (
-        <Grid container spacing={1.5} columns={{ xs: 1, sm: 2, md: 3 }}>
-          {unlockItems.map((item) => (
-            <Grid size={1} key={item.name}>
-              <Card
-                variant="outlined"
+      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+        {/* 顶部极简健康摘要卡（默认说人话，技术详情按需展开） */}
+        <Card variant="outlined" className="zay-checkup-summary">
+          <Box sx={{ p: 0 }}>
+            <Box
+              sx={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 1.5,
+                flexWrap: 'wrap',
+              }}
+            >
+              <Box
                 sx={{
-                  height: '100%',
-                  borderRadius: 2,
-                  borderLeft: `4px solid ${getStatusBorderColor(item.status)}`,
-                  backgroundColor: isDark ? '#282a36' : '#ffffff',
-                  position: 'relative',
-                  overflow: 'hidden',
-                  '&:hover': {
-                    backgroundColor: isDark
-                      ? alpha(theme.palette.primary.dark, 0.05)
-                      : alpha(theme.palette.primary.light, 0.05),
-                  },
                   display: 'flex',
-                  flexDirection: 'column',
+                  alignItems: 'center',
+                  gap: 1.25,
+                  minWidth: 0,
+                  flex: 1,
                 }}
               >
-                <Box sx={{ p: 1.3, flex: 1 }}>
-                  <Box
+                {diagnostics?.ipv6_direct_exposed ? (
+                  <WarningAmberRounded
+                    sx={{ color: theme.palette.warning.main, fontSize: 22 }}
+                  />
+                ) : (
+                  <ShieldOutlined
                     sx={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
+                      color: diagnostics
+                        ? theme.palette.success.main
+                        : 'var(--cv-label-2)',
+                      fontSize: 22,
+                    }}
+                  />
+                )}
+                <Box sx={{ minWidth: 0 }}>
+                  <Typography
+                    variant="subtitle1"
+                    sx={{
+                      fontWeight: 600,
+                      fontSize: '0.96rem',
+                      lineHeight: 1.35,
                     }}
                   >
-                    <Typography
-                      variant="subtitle1"
-                      sx={{
-                        fontWeight: 600,
-                        fontSize: '1rem',
-                        color: 'text.primary',
-                      }}
-                    >
-                      {item.name}
-                    </Typography>
-                    <Tooltip title={t('tests.components.item.actions.test')}>
-                      <span>
-                        <Button
-                          size="small"
-                          variant="outlined"
-                          color="primary"
-                          disabled={
-                            loadingItems.includes(item.name) || isCheckingAll
-                          }
-                          sx={{
-                            minWidth: '32px',
-                            width: '32px',
-                            height: '32px',
-                            borderRadius: '50%',
-                          }}
-                          onClick={() => checkSingleMedia(item.name)}
-                        >
-                          <RefreshRounded
-                            sx={{
-                              animation: loadingItems.includes(item.name)
-                                ? 'spin 1s linear infinite'
-                                : 'none',
-                              '@keyframes spin': {
-                                '0%': { transform: 'rotate(0deg)' },
-                                '100%': { transform: 'rotate(360deg)' },
-                              },
-                            }}
-                          />
-                        </Button>
-                      </span>
-                    </Tooltip>
-                  </Box>
-
+                    {isCheckingDiag
+                      ? t('tests.unlock.page.summary.runningTitle')
+                      : !diagnostics
+                        ? t('tests.unlock.page.summary.idleTitle')
+                        : diagnostics.ipv6_direct_exposed
+                          ? t('tests.unlock.page.summary.attentionTitle')
+                          : t('tests.unlock.page.summary.healthyTitle')}
+                  </Typography>
                   <Box
                     sx={{
                       display: 'flex',
                       alignItems: 'center',
                       flexWrap: 'wrap',
-                      gap: 1,
+                      gap: 0.75,
+                      mt: 0.75,
                     }}
                   >
                     <Chip
-                      label={t(STATUS_LABEL_KEYS[item.status] ?? item.status)}
-                      color={getStatusColor(item.status)}
                       size="small"
-                      icon={getStatusIcon(item.status)}
-                      sx={{
-                        fontWeight:
-                          item.status === 'Pending' ? 'normal' : 'bold',
-                      }}
+                      variant="outlined"
+                      label={exitLabel}
+                      sx={{ fontSize: '0.75rem' }}
                     />
-
-                    {item.region && (
+                    {aiStats.hasRun && (
                       <Chip
-                        label={item.region}
                         size="small"
+                        color={
+                          aiStats.ok === aiStats.total
+                            ? 'success'
+                            : aiStats.ok > 0
+                              ? 'warning'
+                              : 'error'
+                        }
+                        label={t('tests.unlock.page.summary.aiReady', {
+                          ok: aiStats.ok,
+                          total: aiStats.total,
+                        })}
+                        sx={{ fontWeight: 600, fontSize: '0.75rem' }}
+                      />
+                    )}
+                    {diagnostics && (
+                      <Chip
+                        size="small"
+                        color={
+                          diagnostics.ipv6_direct_exposed
+                            ? 'warning'
+                            : 'success'
+                        }
                         variant="outlined"
-                        color="info"
+                        label={
+                          diagnostics.ipv6_direct_exposed
+                            ? t('tests.unlock.page.summary.leakRisk')
+                            : t('tests.unlock.page.summary.leakClean')
+                        }
+                        sx={{ fontSize: '0.75rem' }}
                       />
                     )}
                   </Box>
                 </Box>
+              </Box>
 
-                <Divider
-                  sx={{
-                    borderStyle: 'dashed',
-                    borderColor: alpha(theme.palette.divider, 0.2),
-                    mx: 1,
-                  }}
-                />
-
-                <Box sx={{ px: 1.5, py: 0.2 }}>
-                  <Typography
-                    variant="caption"
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
+                {diagnostics?.ipv6_direct_exposed &&
+                  diagnostics.ipv6_enabled_in_clash && (
+                    <Button
+                      size="small"
+                      variant="outlined"
+                      color="warning"
+                      onClick={handleDisableIpv6}
+                      sx={{
+                        borderRadius: '999px',
+                        textTransform: 'none',
+                        fontSize: '0.78rem',
+                      }}
+                    >
+                      {t('tests.unlock.page.actions.disableIpv6')}
+                    </Button>
+                  )}
+                {diagnostics && (
+                  <Button
+                    size="small"
+                    variant="text"
+                    onClick={() => setShowTechDetails((prev) => !prev)}
+                    endIcon={
+                      showTechDetails ? (
+                        <ExpandLessRounded fontSize="small" />
+                      ) : (
+                        <ExpandMoreRounded fontSize="small" />
+                      )
+                    }
                     sx={{
-                      display: 'block',
-                      color: 'text.secondary',
-                      fontSize: '0.7rem',
-                      textAlign: 'right',
+                      borderRadius: '999px',
+                      textTransform: 'none',
+                      fontSize: '0.78rem',
+                      color: 'var(--cv-label-2)',
                     }}
                   >
-                    {item.check_time || '-- --'}
-                  </Typography>
-                </Box>
-              </Card>
+                    {showTechDetails
+                      ? t('tests.unlock.page.actions.hideDetails')
+                      : t('tests.unlock.page.actions.showDetails')}
+                  </Button>
+                )}
+              </Box>
+            </Box>
+
+            <Collapse in={showTechDetails && Boolean(diagnostics)}>
+              {diagnostics && (
+                <>
+                  <Divider
+                    sx={{
+                      my: 1.25,
+                      borderStyle: 'dashed',
+                      borderColor: alpha(theme.palette.divider, 0.25),
+                    }}
+                  />
+                  <Grid container spacing={1.25} columns={{ xs: 1, sm: 2 }}>
+                    <Grid size={1}>
+                      <Box
+                        sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}
+                      >
+                        <Typography variant="caption">
+                          {t('tests.unlock.page.summary.detailsExitIp')}：
+                          <Box
+                            component="span"
+                            sx={{
+                              color: 'var(--cv-label)',
+                              fontFamily: 'var(--cv-font-mono)',
+                            }}
+                          >
+                            {showExitIp
+                              ? diagnostics.exit_ip || '--'
+                              : maskIp(diagnostics.exit_ip)}
+                          </Box>
+                        </Typography>
+                        {diagnostics.exit_ip && (
+                          <IconButton
+                            size="small"
+                            onClick={() => setShowExitIp((v) => !v)}
+                            sx={{ p: 0.25 }}
+                          >
+                            {showExitIp ? (
+                              <VisibilityOffRounded sx={{ fontSize: 14 }} />
+                            ) : (
+                              <VisibilityRounded sx={{ fontSize: 14 }} />
+                            )}
+                          </IconButton>
+                        )}
+                      </Box>
+                    </Grid>
+                    <Grid size={1}>
+                      <Typography variant="caption">
+                        {t('tests.unlock.page.summary.detailsIsp')}：
+                        <Box component="span" sx={{ color: 'var(--cv-label)' }}>
+                          {[diagnostics.isp, diagnostics.asn]
+                            .filter(Boolean)
+                            .join(' · ') || '--'}
+                        </Box>
+                      </Typography>
+                    </Grid>
+                    <Grid size={1}>
+                      <Typography variant="caption">
+                        {t('tests.unlock.page.summary.detailsIpv6')}：
+                        <Box component="span" sx={{ color: 'var(--cv-label)' }}>
+                          {diagnostics.ipv6_direct_exposed
+                            ? maskIp(diagnostics.direct_ipv6)
+                            : t('tests.unlock.page.summary.detailsIpv6Clean')}
+                        </Box>
+                      </Typography>
+                    </Grid>
+                    <Grid size={1}>
+                      <Typography variant="caption">
+                        {t('tests.unlock.page.summary.detailsDns')}：
+                        <Box component="span" sx={{ color: 'var(--cv-label)' }}>
+                          {diagnostics.dns_enhanced_mode || '--'}
+                        </Box>
+                        {' · '}
+                        {t('tests.unlock.page.summary.detailsTun')}：
+                        <Box component="span" sx={{ color: 'var(--cv-label)' }}>
+                          {diagnostics.tun_enabled
+                            ? t('tests.unlock.page.summary.enabled')
+                            : t('tests.unlock.page.summary.disabled')}
+                        </Box>
+                      </Typography>
+                    </Grid>
+                  </Grid>
+                </>
+              )}
+            </Collapse>
+          </Box>
+        </Card>
+
+        {/* AI 平台专项检测区 */}
+        <Box>
+          <Typography
+            variant="caption"
+            sx={{
+              display: 'block',
+              mb: 1,
+              ml: 0.5,
+              fontWeight: 600,
+              fontSize: '0.8rem',
+              color: 'var(--cv-label-2)',
+            }}
+          >
+            {t('tests.unlock.page.sections.ai')}
+          </Typography>
+          <Grid container spacing={1.5} columns={{ xs: 1, sm: 2, md: 4 }}>
+            {aiChecks.map((item) => (
+              <Grid size={1} key={item.name}>
+                <Card
+                  variant="outlined"
+                  sx={{
+                    height: '100%',
+                    display: 'flex',
+                    flexDirection: 'column',
+                  }}
+                >
+                  <Box sx={{ p: 1.3, flex: 1 }}>
+                    <Box
+                      sx={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                      }}
+                    >
+                      <Typography
+                        variant="subtitle1"
+                        sx={{ fontWeight: 600, fontSize: '0.96rem' }}
+                      >
+                        {item.name}
+                      </Typography>
+                      <Tooltip title={t('tests.components.item.actions.test')}>
+                        <span>
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            color="primary"
+                            disabled={isCheckingDiag || isCheckingAll}
+                            sx={{
+                              minWidth: '30px',
+                              width: '30px',
+                              height: '30px',
+                              borderRadius: '50%',
+                            }}
+                            onClick={runDiagnosticsOnly}
+                          >
+                            <RefreshRounded
+                              sx={{
+                                fontSize: 16,
+                                animation: isCheckingDiag
+                                  ? 'spin 1s linear infinite'
+                                  : 'none',
+                                '@keyframes spin': {
+                                  '0%': { transform: 'rotate(0deg)' },
+                                  '100%': { transform: 'rotate(360deg)' },
+                                },
+                              }}
+                            />
+                          </Button>
+                        </span>
+                      </Tooltip>
+                    </Box>
+
+                    <Box
+                      sx={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: 0.75,
+                      }}
+                    >
+                      <Chip
+                        label={t(
+                          AI_STATUS_LABEL_KEYS[item.status] ?? item.status,
+                        )}
+                        color={getStatusColor(item.status)}
+                        size="small"
+                        icon={getStatusIcon(item.status)}
+                        sx={{
+                          fontWeight:
+                            item.status === 'Pending' ? 'normal' : 'bold',
+                        }}
+                      />
+                      {item.region && (
+                        <Chip
+                          label={item.region}
+                          size="small"
+                          variant="outlined"
+                          color="info"
+                        />
+                      )}
+                      {item.latency_ms != null && (
+                        <Chip
+                          label={`${item.latency_ms} ms`}
+                          size="small"
+                          variant="outlined"
+                        />
+                      )}
+                    </Box>
+                  </Box>
+
+                  <Divider
+                    sx={{
+                      borderStyle: 'dashed',
+                      borderColor: alpha(theme.palette.divider, 0.2),
+                      mx: 1,
+                    }}
+                  />
+
+                  <Box sx={{ px: 1.5, py: 0.2 }}>
+                    <Typography
+                      variant="caption"
+                      sx={{
+                        display: 'block',
+                        fontSize: '0.7rem',
+                        textAlign: 'right',
+                      }}
+                    >
+                      {item.check_time || '-- --'}
+                    </Typography>
+                  </Box>
+                </Card>
+              </Grid>
+            ))}
+          </Grid>
+        </Box>
+
+        {/* 流媒体解锁区 */}
+        <Box>
+          <Typography
+            variant="caption"
+            sx={{
+              display: 'block',
+              mb: 1,
+              ml: 0.5,
+              fontWeight: 600,
+              fontSize: '0.8rem',
+              color: 'var(--cv-label-2)',
+            }}
+          >
+            {t('tests.unlock.page.sections.media')}
+          </Typography>
+          {unlockItems.length === 0 ? (
+            <Box
+              sx={{
+                display: 'flex',
+                justifyContent: 'center',
+                alignItems: 'center',
+                py: 6,
+              }}
+            >
+              <BaseEmpty textKey="tests.unlock.page.empty" />
+            </Box>
+          ) : (
+            <Grid container spacing={1.5} columns={{ xs: 1, sm: 2, md: 3 }}>
+              {unlockItems.map((item) => (
+                <Grid size={1} key={item.name}>
+                  <Card
+                    variant="outlined"
+                    sx={{
+                      height: '100%',
+                      display: 'flex',
+                      flexDirection: 'column',
+                    }}
+                  >
+                    <Box sx={{ p: 1.3, flex: 1 }}>
+                      <Box
+                        sx={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                        }}
+                      >
+                        <Typography
+                          variant="subtitle1"
+                          sx={{
+                            fontWeight: 600,
+                            fontSize: '0.96rem',
+                          }}
+                        >
+                          {item.name}
+                        </Typography>
+                        <Tooltip title={t('tests.components.item.actions.test')}>
+                          <span>
+                            <Button
+                              size="small"
+                              variant="outlined"
+                              color="primary"
+                              disabled={
+                                loadingItems.includes(item.name) ||
+                                isCheckingAll
+                              }
+                              sx={{
+                                minWidth: '30px',
+                                width: '30px',
+                                height: '30px',
+                                borderRadius: '50%',
+                              }}
+                              onClick={() => checkSingleMedia(item.name)}
+                            >
+                              <RefreshRounded
+                                sx={{
+                                  fontSize: 16,
+                                  animation: loadingItems.includes(item.name)
+                                    ? 'spin 1s linear infinite'
+                                    : 'none',
+                                  '@keyframes spin': {
+                                    '0%': { transform: 'rotate(0deg)' },
+                                    '100%': { transform: 'rotate(360deg)' },
+                                  },
+                                }}
+                              />
+                            </Button>
+                          </span>
+                        </Tooltip>
+                      </Box>
+
+                      <Box
+                        sx={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          flexWrap: 'wrap',
+                          gap: 0.75,
+                        }}
+                      >
+                        <Chip
+                          label={t(
+                            STATUS_LABEL_KEYS[item.status] ?? item.status,
+                          )}
+                          color={getStatusColor(item.status)}
+                          size="small"
+                          icon={getStatusIcon(item.status)}
+                          sx={{
+                            fontWeight:
+                              item.status === 'Pending' ? 'normal' : 'bold',
+                          }}
+                        />
+
+                        {item.region && (
+                          <Chip
+                            label={item.region}
+                            size="small"
+                            variant="outlined"
+                            color="info"
+                          />
+                        )}
+                      </Box>
+                    </Box>
+
+                    <Divider
+                      sx={{
+                        borderStyle: 'dashed',
+                        borderColor: alpha(theme.palette.divider, 0.2),
+                        mx: 1,
+                      }}
+                    />
+
+                    <Box sx={{ px: 1.5, py: 0.2 }}>
+                      <Typography
+                        variant="caption"
+                        sx={{
+                          display: 'block',
+                          fontSize: '0.7rem',
+                          textAlign: 'right',
+                        }}
+                      >
+                        {item.check_time || '-- --'}
+                      </Typography>
+                    </Box>
+                  </Card>
+                </Grid>
+              ))}
             </Grid>
-          ))}
-        </Grid>
-      )}
+          )}
+        </Box>
+      </Box>
     </BasePage>
   )
 }

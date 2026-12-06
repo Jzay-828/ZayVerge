@@ -10,11 +10,28 @@ use crate::{
     process::AsyncHandler,
 };
 use clash_verge_logging::{Type, logging};
+use futures::StreamExt as _;
 use serde_yaml_ng::Mapping;
 use std::{
     collections::{BTreeMap, HashSet},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
+use tauri_plugin_mihomo::models::ProxyType;
+
+static BANDWIDTH_TEST_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
+pub struct ProxyBandwidthResult {
+    pub node_name: String,
+    pub mbps: f64,
+    pub bytes: u64,
+    pub duration_ms: u64,
+    pub source: String,
+}
 
 /// Merges one selection pair into fresh backend state to avoid stale-list overwrites.
 #[tauri::command]
@@ -168,4 +185,120 @@ async fn run_tray_sync_loop() {
             break;
         }
     }
+}
+
+async fn download_probe(
+    client: &reqwest::Client,
+    url: &str,
+    max_duration: Duration,
+) -> Result<(u64, u64), String> {
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("请求失败: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("测速源返回状态码 {}", resp.status().as_u16()));
+    }
+
+    let started = Instant::now();
+    let mut stream = resp.bytes_stream();
+    let mut total_bytes: u64 = 0;
+
+    let _ = tokio::time::timeout(max_duration, async {
+        while let Some(chunk) = stream.next().await {
+            match chunk {
+                Ok(bytes) => {
+                    total_bytes = total_bytes.saturating_add(bytes.len() as u64);
+                }
+                Err(_) => break,
+            }
+        }
+    })
+    .await;
+
+    let elapsed_ms = started.elapsed().as_millis().max(1) as u64;
+    if total_bytes < 65_536 {
+        return Err("下载数据量不足，节点可能超时或不可用".into());
+    }
+
+    Ok((total_bytes, elapsed_ms))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn test_proxy_bandwidth(group_name: String, node_name: String) -> CmdResult<ProxyBandwidthResult> {
+    let _guard = BANDWIDTH_TEST_LOCK.lock().await;
+
+    let mut switched_prev: Option<String> = None;
+    if !group_name.is_empty()
+        && let Ok(proxies) = Handle::mihomo().get_proxies().await
+        && let Some(group) = proxies.proxies.get(&group_name)
+        && group.proxy_type == ProxyType::Selector
+        && group.now.as_deref() != Some(node_name.as_str())
+    {
+        switched_prev = group.now.clone();
+        if let Err(err) = Handle::mihomo().select_node_for_group(&group_name, &node_name).await {
+            logging!(warn, Type::Cmd, "bandwidth test temporary switch failed: {err:#}");
+            switched_prev = None;
+        } else {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        }
+    }
+
+    let port = crate::config::MixedPort::effective().await;
+    let client_res = reqwest::Proxy::all(format!("http://127.0.0.1:{port}"))
+        .map_err(|e| format!("创建代理失败: {e}"))
+        .and_then(|proxy| {
+            reqwest::Client::builder()
+                .use_rustls_tls()
+                .http1_only()
+                .no_gzip()
+                .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+                .connect_timeout(Duration::from_secs(5))
+                .proxy(proxy)
+                .build()
+                .map_err(|e| format!("创建测速客户端失败: {e}"))
+        });
+
+    let outcome = match client_res {
+        Ok(client) => {
+            let endpoints = [
+                ("Cloudflare", "https://speed.cloudflare.com/__down?bytes=5242880"),
+                ("OVH", "https://proof.ovh.net/files/1Mb.dat"),
+            ];
+            let mut last_err = String::from("测速失败");
+            let mut final_res: Option<ProxyBandwidthResult> = None;
+
+            for (source, url) in endpoints {
+                match download_probe(&client, url, Duration::from_secs(9)).await {
+                    Ok((bytes, duration_ms)) => {
+                        let secs = (duration_ms as f64) / 1000.0;
+                        let mbps = (((bytes as f64) * 8.0 / (secs * 1_000_000.0)) * 10.0).round() / 10.0;
+                        final_res = Some(ProxyBandwidthResult {
+                            node_name: node_name.clone(),
+                            mbps,
+                            bytes,
+                            duration_ms,
+                            source: source.into(),
+                        });
+                        break;
+                    }
+                    Err(err) => {
+                        last_err = err;
+                    }
+                }
+            }
+
+            final_res.ok_or_else(|| crate::cmd::CommandFailure::plain(last_err))
+        }
+        Err(err) => Err(crate::cmd::CommandFailure::plain(err)),
+    };
+
+    if let Some(prev) = switched_prev {
+        let _ = Handle::mihomo().select_node_for_group(&group_name, &prev).await;
+    }
+
+    outcome
 }

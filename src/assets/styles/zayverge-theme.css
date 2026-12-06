@@ -1352,17 +1352,20 @@ html[data-lg-interacting] .layout.MuiPaper-root::after {
 .base-content .MuiCard-root:hover {
   background: var(--cv-surface-hover) !important;
 }
-.base-content .MuiCard-root > .MuiBox-root:first-child {
+.base-content .MuiCard-root:not(.zay-checkup-summary) > .MuiBox-root:first-child {
   padding: 14px 16px 12px 18px !important;
 }
-.base-content .MuiCard-root > .MuiBox-root:first-child > .MuiBox-root:last-child {
+.base-content .MuiCard-root:not(.zay-checkup-summary) > .MuiBox-root:first-child > .MuiBox-root:last-child {
   margin-top: 8px !important;
 }
-.base-content .MuiCard-root > .MuiDivider-root {
+.base-content .MuiCard-root:not(.zay-checkup-summary) > .MuiDivider-root {
   margin: 0 16px !important;
 }
-.base-content .MuiCard-root > .MuiBox-root:last-child {
+.base-content .MuiCard-root:not(.zay-checkup-summary) > .MuiBox-root:last-child {
   padding: 6px 16px 8px 18px !important;
+}
+.base-content .MuiCard-root.zay-checkup-summary > .MuiBox-root {
+  padding: 16px 18px !important;
 }
 .base-content .MuiCard-root .MuiTypography-subtitle1 {
   color: var(--cv-label) !important;
@@ -2159,6 +2162,17 @@ html[data-lg-interacting] .layout.MuiPaper-root::after {
 }
 .MuiSnackbar-root .MuiSnackbarContent-root .MuiBox-root { color: var(--cv-label-2) !important; }
 .MuiSnackbar-root .MuiSnackbarContent-root .MuiBox-root span[style*="color"] { color: var(--cv-label) !important; }
+.MuiSnackbar-root .MuiSnackbarContent-root .zay-quick-rule-bar .MuiButton-outlined {
+  border-color: var(--cv-hairline-2) !important;
+  background: var(--cv-fill-3) !important;
+  color: var(--cv-label) !important;
+}
+.MuiSnackbar-root .MuiSnackbarContent-root .zay-quick-rule-bar .MuiButton-outlined:hover {
+  background: var(--cv-fill-2) !important;
+}
+.MuiSnackbar-root .MuiSnackbarContent-root .zay-quick-rule-bar .MuiButton-outlinedError {
+  color: var(--cv-red) !important;
+}
 
 
 /* =====================================================================

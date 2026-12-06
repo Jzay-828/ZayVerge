@@ -85,6 +85,12 @@
     "messages": {
       "directMode": "Direct Mode"
     },
+    "contextMenu": {
+      "testDelay": "Test Delay",
+      "testBandwidth": "Test Download Speed (5 MB)",
+      "testingBandwidth": "Measuring speed...",
+      "copyName": "Copy Node Name"
+    },
     "title": {
       "default": "Proxy Groups",
       "chainMode": "Proxy Chain Mode"
@@ -101,7 +107,10 @@
         "genericError": "Update failed: {{message}}",
         "none": "No providers available to update",
         "allUpdated": "All providers updated successfully"
-      }
+      },
+      "bandwidthSuccess": "{{name}} speed: {{mbps}} Mbps ({{mb}} MB / {{sec}}s)",
+      "bandwidthFailed": "{{name}} speed test failed: {{message}}",
+      "copiedName": "Copied node name: {{name}}"
     }
   },
   "components": {

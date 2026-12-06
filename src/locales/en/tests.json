@@ -48,14 +48,48 @@
   "unlock": {
     "page": {
       "actions": {
-        "testing": "Testing..."
+        "testing": "Checking...",
+        "checkupAll": "Quick Checkup",
+        "showDetails": "Details",
+        "hideDetails": "Hide Details",
+        "disableIpv6": "Disable IPv6"
       },
       "empty": "No unlock test items",
       "messages": {
         "detectionFailedWithName": "Detection failed for {{name}}",
-        "detectionTimeout": "Detection timeout or failed"
+        "detectionTimeout": "Detection timeout or failed",
+        "ipv6Disabled": "Proxy IPv6 disabled, re-run checkup to verify"
       },
-      "title": "Unlock Test"
+      "title": "Network Checkup",
+      "sections": {
+        "ai": "AI Readiness",
+        "media": "Streaming Unlock"
+      },
+      "summary": {
+        "idleTitle": "Click Quick Checkup to verify exit IP, AI access, and streaming unlock",
+        "runningTitle": "Checking exit route, leak status, AI access, and streaming unlock...",
+        "healthyTitle": "Network environment looks healthy",
+        "attentionTitle": "Direct IPv6 connectivity detected (possible leak)",
+        "aiReady": "AI {{ok}}/{{total}} ready",
+        "leakClean": "No IPv6 leak",
+        "leakRisk": "IPv6 exposed",
+        "exitUnknown": "Exit pending",
+        "detailsExitIp": "Exit IP",
+        "detailsIsp": "ISP / ASN",
+        "detailsIpv6": "IPv6 Leak Check",
+        "detailsIpv6Clean": "No direct IPv6 exposure detected",
+        "detailsDns": "DNS Mode",
+        "detailsTun": "TUN Mode",
+        "enabled": "Enabled",
+        "disabled": "Disabled"
+      },
+      "aiStatus": {
+        "Available": "Available",
+        "Blocked": "Region Blocked",
+        "Risky": "Restricted",
+        "Failed": "Failed",
+        "Pending": "Pending"
+      }
     }
   }
 }

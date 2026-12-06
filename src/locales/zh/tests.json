@@ -48,14 +48,48 @@
   "unlock": {
     "page": {
       "actions": {
-        "testing": "测试中..."
+        "testing": "体检中...",
+        "checkupAll": "一键体检",
+        "showDetails": "技术详情",
+        "hideDetails": "收起详情",
+        "disableIpv6": "关闭 IPv6"
       },
       "empty": "暂无解锁测试项目",
       "messages": {
         "detectionFailedWithName": "{{name}} 检测失败",
-        "detectionTimeout": "检测超时或失败"
+        "detectionTimeout": "检测超时或失败",
+        "ipv6Disabled": "已关闭代理 IPv6，建议重新体检确认"
       },
-      "title": "解锁测试"
+      "title": "网络体检",
+      "sections": {
+        "ai": "AI 平台可用性",
+        "media": "流媒体解锁"
+      },
+      "summary": {
+        "idleTitle": "点击右上角「一键体检」，同时检查出口环境、AI 可用性与流媒体解锁",
+        "runningTitle": "正在检测当前节点出口、防泄漏状态与 AI / 流媒体可用性...",
+        "healthyTitle": "当前网络环境良好",
+        "attentionTitle": "检测到 IPv6 直连可能暴露真实位置",
+        "aiReady": "AI 可用 {{ok}}/{{total}}",
+        "leakClean": "无 IPv6 泄漏",
+        "leakRisk": "存在 IPv6 直连暴露",
+        "exitUnknown": "出口待检测",
+        "detailsExitIp": "出口 IP",
+        "detailsIsp": "运营商 / ASN",
+        "detailsIpv6": "IPv6 暴露检测",
+        "detailsIpv6Clean": "未检测到直连 IPv6 暴露",
+        "detailsDns": "DNS 模式",
+        "detailsTun": "TUN 虚拟网卡",
+        "enabled": "已开启",
+        "disabled": "未开启"
+      },
+      "aiStatus": {
+        "Available": "可用",
+        "Blocked": "地区受限",
+        "Risky": "可能受限",
+        "Failed": "连接失败",
+        "Pending": "待检测"
+      }
     }
   }
 }
