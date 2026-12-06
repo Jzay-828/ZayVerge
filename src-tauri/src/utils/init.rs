@@ -295,6 +295,34 @@ pub async fn migrate_short_update_intervals() -> Result<()> {
     Ok(())
 }
 
+/// One-shot installer hook: ensures `auto_check_update` defaults to enabled after installing.
+pub async fn apply_installer_auto_update_default() -> Result<()> {
+    let marker = dirs::app_home_dir()?.join(dirs::ENABLE_AUTO_UPDATE_MARKER);
+    if !fs::try_exists(&marker).await? {
+        return Ok(());
+    }
+
+    let verge = Config::verge().await;
+    let needs_enable = verge.latest_arc().auto_check_update != Some(true);
+    if needs_enable {
+        let patch = crate::config::IVerge {
+            auto_check_update: Some(true),
+            ..Default::default()
+        };
+        verge
+            .with_data_modify(|mut data| async move {
+                data.patch_config(&patch);
+                data.save_file().await?;
+                Ok((data, ()))
+            })
+            .await?;
+        logging!(info, Type::Setup, "Installer default applied: auto_check_update = true");
+    }
+
+    let _ = fs::remove_file(&marker).await;
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 async fn migrate_legacy_macos_logs() -> Result<()> {
     let log_dir = dirs::app_logs_dir()?;

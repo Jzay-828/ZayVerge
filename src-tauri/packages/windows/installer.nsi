@@ -957,13 +957,20 @@ Section Install
   Delete "$APPDATA\${BUNDLEID}\.window-state.json"
 
   ; Write one-shot post-install marker so ZayVerge recommends enabling TUN mode on first launch
+  CreateDirectory "$APPDATA\${BUNDLEID}"
   ${If} $UpdateMode <> 1
-    CreateDirectory "$APPDATA\${BUNDLEID}"
     FileOpen $0 "$APPDATA\${BUNDLEID}\.just-installed" w
     ${If} $0 != ""
       FileWrite $0 "1"
       FileClose $0
     ${EndIf}
+  ${EndIf}
+
+  ; Enable auto_check_update by default after running installer (one-shot, respects future user toggle)
+  FileOpen $0 "$APPDATA\${BUNDLEID}\.enable-auto-update-once" w
+  ${If} $0 != ""
+    FileWrite $0 "1"
+    FileClose $0
   ${EndIf}
 
   !insertmacro SetContext

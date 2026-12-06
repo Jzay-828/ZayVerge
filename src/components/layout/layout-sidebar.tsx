@@ -11,7 +11,6 @@ import { navItems } from '@/pages/_navigation'
 
 import { LayoutTraffic } from './layout-traffic'
 import { LiquidSidebarNav } from './liquid-sidebar-nav'
-import { UpdateButton } from './update-button'
 
 type MenuContextPosition = { top: number; left: number }
 
@@ -115,7 +114,6 @@ export const LayoutSidebar = (props: LayoutSidebarProps) => {
           />
           <LogoSvg fill={isDark ? 'white' : 'black'} />
         </div>
-        <UpdateButton className="the-newbtn" />
       </div>
 
       {/* Edit navigation menu badge */}

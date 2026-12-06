@@ -32,6 +32,7 @@ import { EnhancedCard } from '@/components/home/enhanced-card'
 import { EnhancedTrafficStats } from '@/components/home/enhanced-traffic-stats'
 import { HomeProfileCard } from '@/components/home/home-profile-card'
 import { ProxyTunCard } from '@/components/home/proxy-tun-card'
+import { UpdateButton } from '@/components/layout/update-button'
 import { useProfiles } from '@/hooks/use-profiles'
 import { useVerge } from '@/hooks/use-verge'
 import { entry_lightweight_mode } from '@/services/cmds'
@@ -322,7 +323,15 @@ const HomePage = () => {
   )
   return (
     <BasePage
-      title={t('home.page.title')}
+      title={
+        <Box
+          component="span"
+          sx={{ display: 'inline-flex', alignItems: 'center', gap: 1.25 }}
+        >
+          <span>{t('home.page.title')}</span>
+          <UpdateButton className="zay-home-newbtn" />
+        </Box>
+      }
       contentStyle={{ padding: 2 }}
       header={
         <Box sx={{ display: 'flex', alignItems: 'center' }}>

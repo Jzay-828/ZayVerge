@@ -191,8 +191,10 @@ export function UpdateViewer({ ref }: { ref?: Ref<UpdateDialogRef> }) {
 
   const [downloaded, setDownloaded] = useState(0)
   const [total, setTotal] = useState(0)
+  const [speedBps, setSpeedBps] = useState(0)
   const downloadedRef = useRef(0)
   const totalRef = useRef(0)
+  const startTimeRef = useRef(0)
 
   const openUrlWithNotice = (url: string) => {
     void openExternalUrl(url).catch(showNotice.error)
@@ -254,8 +256,10 @@ export function UpdateViewer({ ref }: { ref?: Ref<UpdateDialogRef> }) {
     setUpdateState(true)
     setDownloaded(0)
     setTotal(0)
+    setSpeedBps(0)
     downloadedRef.current = 0
     totalRef.current = 0
+    startTimeRef.current = Date.now()
 
     const onDownloadEvent = (event: DownloadEvent) => {
       if (event.event === 'Started') {
@@ -263,7 +267,9 @@ export function UpdateViewer({ ref }: { ref?: Ref<UpdateDialogRef> }) {
         totalRef.current = contentLength
         setTotal(contentLength)
         setDownloaded(0)
+        setSpeedBps(0)
         downloadedRef.current = 0
+        startTimeRef.current = Date.now()
         return
       }
 
@@ -271,6 +277,8 @@ export function UpdateViewer({ ref }: { ref?: Ref<UpdateDialogRef> }) {
         setDownloaded((prev) => {
           const next = prev + event.data.chunkLength
           downloadedRef.current = next
+          const elapsedSec = Math.max((Date.now() - startTimeRef.current) / 1000, 0.2)
+          setSpeedBps(next / elapsedSec)
           return next
         })
       }
@@ -301,6 +309,7 @@ export function UpdateViewer({ ref }: { ref?: Ref<UpdateDialogRef> }) {
       setUpdateState(false)
       setDownloaded(0)
       setTotal(0)
+      setSpeedBps(0)
       downloadedRef.current = 0
       totalRef.current = 0
     }
@@ -571,11 +580,36 @@ export function UpdateViewer({ ref }: { ref?: Ref<UpdateDialogRef> }) {
         )}
       </Box>
       {updateState && (
-        <LinearProgress
-          variant={total > 0 ? 'determinate' : 'indeterminate'}
-          value={progress}
-          sx={{ mt: 1 }}
-        />
+        <Box sx={{ mt: 1 }}>
+          <Box
+            sx={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              fontSize: 12,
+              color: 'var(--cv-label-2)',
+              mb: 0.5,
+              fontVariantNumeric: 'tabular-nums',
+            }}
+          >
+            <span>
+              {(downloaded / (1024 * 1024)).toFixed(1)} MB
+              {total > 0
+                ? ` / ${(total / (1024 * 1024)).toFixed(1)} MB (${progress.toFixed(0)}%)`
+                : ''}
+            </span>
+            <span>
+              {speedBps >= 1024 * 1024
+                ? `${(speedBps / (1024 * 1024)).toFixed(2)} MB/s`
+                : speedBps > 0
+                  ? `${(speedBps / 1024).toFixed(0)} KB/s`
+                  : '...'}
+            </span>
+          </Box>
+          <LinearProgress
+            variant={total > 0 ? 'determinate' : 'indeterminate'}
+            value={progress}
+          />
+        </Box>
       )}
     </BaseDialog>
   )

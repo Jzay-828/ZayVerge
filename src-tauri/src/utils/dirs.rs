@@ -25,6 +25,8 @@ pub static PROFILE_YAML: &str = "profiles.yaml";
 pub static UPDATE_INTERVAL_MIGRATED: &str = ".update-interval-migrated";
 /// One-shot marker written by the installer / fresh config init to show the TUN onboarding dialog.
 pub static INSTALL_TUN_PROMPT_MARKER: &str = ".just-installed";
+/// One-shot marker written by the installer to ensure auto_check_update defaults to enabled.
+pub static ENABLE_AUTO_UPDATE_MARKER: &str = ".enable-auto-update-once";
 
 /// Uses the same platform data resolver as Tauri, including before its handle exists.
 pub fn app_home_dir() -> Result<PathBuf> {

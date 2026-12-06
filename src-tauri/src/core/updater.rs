@@ -2,6 +2,7 @@ use crate::{config::Config, singleton, utils::dirs};
 use anyhow::{Context as _, Result};
 use chrono::Utc;
 use clash_verge_logging::{Type, logging};
+use futures::StreamExt as _;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -228,40 +229,80 @@ pub enum DownloadEvent {
     Finished,
 }
 
-const MIRRORS: [&str; 2] = ["https://update.hwdns.net/", "https://gh-proxy.org/"];
-/// A source delivering less than this per window is dropped for the next one.
-const MIN_PROGRESS: u64 = 1024 * 1024;
-const PROGRESS_WINDOW: Duration = Duration::from_secs(30);
+const MIRRORS: [&str; 2] = ["https://gh-proxy.org/", "https://ghfast.top/"];
+const LEGACY_MIRRORS: [&str; 3] = ["https://update.hwdns.net/", "https://gh-proxy.org/", "https://ghfast.top/"];
+/// A source delivering less than 1.5 MB per 10s (~150 KB/s) is dropped for a faster source.
+const MIN_PROGRESS: u64 = 1_536 * 1024;
+const PROGRESS_WINDOW: Duration = Duration::from_secs(10);
 
-/// The manifest's URL, then the other mirror, then GitHub itself.
-fn download_sources(url: &tauri::Url) -> Vec<tauri::Url> {
-    let origin = MIRRORS
-        .iter()
-        .find_map(|mirror| url.as_str().strip_prefix(mirror))
-        .unwrap_or(url.as_str());
-    let mut sources = vec![url.clone()];
-    if origin.starts_with("https://github.com/") {
-        let candidates = MIRRORS.iter().map(|mirror| format!("{mirror}{origin}"));
-        for candidate in candidates.chain([origin.to_owned()]) {
-            if let Ok(candidate) = tauri::Url::parse(&candidate)
-                && !sources.contains(&candidate)
-            {
-                sources.push(candidate);
-            }
-        }
+async fn local_proxy_url() -> Option<String> {
+    let port = crate::config::MixedPort::effective().await;
+    let addr = format!("127.0.0.1:{port}");
+    if tokio::time::timeout(Duration::from_millis(200), tokio::net::TcpStream::connect(&addr))
+        .await
+        .is_ok_and(|res| res.is_ok())
+    {
+        Some(format!("http://{addr}"))
+    } else {
+        None
     }
-    sources
 }
 
-/// Tries every source with a throughput floor, then again stopping only on a stall, so a link
-/// that is slow everywhere still finishes.
-async fn download(update: &Update, on_event: impl Fn(DownloadEvent) + Sync) -> Result<Vec<u8>> {
-    let sources = download_sources(&update.download_url);
+/// Prioritizes local Clash proxy -> GitHub CDN when proxy is active, then domestic GitHub mirrors,
+/// then direct GitHub as final fallback.
+fn download_candidates(url: &tauri::Url, local_proxy: Option<&str>) -> Vec<(String, Option<String>)> {
+    let origin = LEGACY_MIRRORS
+        .iter()
+        .find_map(|mirror| url.as_str().strip_prefix(mirror))
+        .unwrap_or(url.as_str())
+        .to_owned();
+
+    let mut list: Vec<(String, Option<String>)> = Vec::new();
+    let mut push_unique = |target: String, proxy: Option<String>| {
+        if !list.iter().any(|(u, p)| u == &target && p == &proxy) {
+            list.push((target, proxy));
+        }
+    };
+
+    if origin.starts_with("https://github.com/") {
+        if let Some(proxy) = local_proxy {
+            push_unique(origin.clone(), Some(proxy.to_owned()));
+        }
+        for mirror in MIRRORS {
+            push_unique(format!("{mirror}{origin}"), None);
+        }
+        push_unique(origin, None);
+    } else {
+        if let Some(proxy) = local_proxy {
+            push_unique(url.as_str().to_owned(), Some(proxy.to_owned()));
+        }
+        push_unique(url.as_str().to_owned(), None);
+    }
+
+    list
+}
+
+/// Tries every source with a fast throughput floor (150 KB/s over 10s), then a stall-only pass,
+/// verifying the Ed25519 signature before accepting any downloaded bytes.
+async fn download(
+    app_handle: &tauri::AppHandle,
+    update: &Update,
+    on_event: impl Fn(DownloadEvent) + Sync,
+) -> Result<Vec<u8>> {
+    let local_proxy = local_proxy_url().await;
+    let candidates = download_candidates(&update.download_url, local_proxy.as_deref());
     let mut last_error = None;
+
     for floor in [MIN_PROGRESS, 1] {
-        for url in &sources {
-            logging!(info, Type::System, "Downloading update v{} from {url}", update.version);
-            match download_from(update, url, floor, &on_event).await {
+        for (url, proxy) in &candidates {
+            logging!(
+                info,
+                Type::System,
+                "Downloading update v{} from {url} (proxy={})",
+                update.version,
+                proxy.as_deref().unwrap_or("direct")
+            );
+            match download_from(app_handle, update, url, proxy.as_deref(), floor, &on_event).await {
                 Ok(bytes) => {
                     on_event(DownloadEvent::Finished);
                     return Ok(bytes);
@@ -277,30 +318,62 @@ async fn download(update: &Update, on_event: impl Fn(DownloadEvent) + Sync) -> R
 }
 
 async fn download_from(
+    app_handle: &tauri::AppHandle,
     update: &Update,
-    url: &tauri::Url,
+    url: &str,
+    proxy_url: Option<&str>,
     floor: u64,
     on_event: &(impl Fn(DownloadEvent) + Sync),
 ) -> Result<Vec<u8>> {
-    let mut source = update.clone();
-    source.download_url = url.clone();
-    let received = AtomicU64::new(0);
-    let mut started = false;
-    let fetch = source.download(
-        |chunk_length, content_length| {
-            if !std::mem::replace(&mut started, true) {
-                on_event(DownloadEvent::Started { content_length });
-            }
-            received.fetch_add(chunk_length as u64, Ordering::Relaxed);
-            on_event(DownloadEvent::Progress { chunk_length });
-        },
-        || {},
+    let mut builder = reqwest::Client::builder()
+        .use_rustls_tls()
+        .no_gzip()
+        .tcp_nodelay(true)
+        .user_agent("ZayVerge-Updater/1.1")
+        .connect_timeout(Duration::from_secs(6));
+
+    builder = match proxy_url {
+        Some(p) => builder.proxy(reqwest::Proxy::all(p).context("invalid local updater proxy")?),
+        None => builder.no_proxy(),
+    };
+
+    let client = builder.build().context("failed to build updater HTTP client")?;
+    let resp = tokio::time::timeout(Duration::from_secs(12), client.get(url).send())
+        .await
+        .context("timed out waiting for response headers")??;
+
+    anyhow::ensure!(
+        resp.status().is_success(),
+        "unexpected HTTP status {}",
+        resp.status().as_u16()
     );
+
+    let content_length = resp.content_length();
+    on_event(DownloadEvent::Started { content_length });
+
+    let mut bytes = Vec::with_capacity(content_length.unwrap_or(0).min(128 * 1024 * 1024) as usize);
+    let received = AtomicU64::new(0);
+    let mut stream = resp.bytes_stream();
+
+    let fetch = async {
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.context("stream read error")?;
+            let len = chunk.len();
+            bytes.extend_from_slice(&chunk);
+            received.fetch_add(len as u64, Ordering::Relaxed);
+            on_event(DownloadEvent::Progress { chunk_length: len });
+        }
+        Ok::<(), anyhow::Error>(())
+    };
+
     tokio::pin!(fetch);
     let mut seen = 0;
     loop {
         tokio::select! {
-            result = &mut fetch => return Ok(result?),
+            result = &mut fetch => {
+                result?;
+                break;
+            }
             () = tokio::time::sleep(PROGRESS_WINDOW) => {
                 let total = received.load(Ordering::Relaxed);
                 anyhow::ensure!(total - seen >= floor, "only {} bytes in {PROGRESS_WINDOW:?}", total - seen);
@@ -308,20 +381,55 @@ async fn download_from(
             }
         }
     }
+
+    verify_signature(app_handle, &bytes, &update.signature, &update.version)
+        .context("downloaded installer failed signature verification")?;
+
+    Ok(bytes)
 }
 
 impl SilentUpdater {
-    /// Checks the server; Windows receives `/LANG` to suppress the NSIS language dialog,
-    /// see `packages/windows/installer.nsi`.
-    async fn check(app_handle: &tauri::AppHandle) -> Result<Option<Update>> {
-        let updater_builder = app_handle.updater_builder();
+    fn build_updater_builder(
+        app_handle: &tauri::AppHandle,
+        verge_lang: Option<&str>,
+        proxy_url: Option<&str>,
+    ) -> Result<tauri_plugin_updater::UpdaterBuilder> {
+        let mut updater_builder = app_handle.updater_builder();
         #[cfg(target_os = "windows")]
-        let updater_builder = {
-            let verge_lang = Config::verge().await.latest_arc().language.clone();
-            let lang_id = nsis_language_id(&clash_verge_i18n::current_language(verge_lang.as_deref()));
-            updater_builder.installer_arg(format!("/LANG={lang_id}"))
-        };
-        Ok(updater_builder.build()?.check().await?)
+        {
+            let lang_id = nsis_language_id(&clash_verge_i18n::current_language(verge_lang));
+            updater_builder = updater_builder.installer_arg(format!("/LANG={lang_id}"));
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = verge_lang;
+        if let Some(proxy) = proxy_url
+            && let Ok(parsed) = tauri::Url::parse(proxy)
+        {
+            updater_builder = updater_builder.proxy(parsed);
+        }
+        Ok(updater_builder)
+    }
+
+    /// Checks the server (preferring local Clash proxy when available, falling back to direct);
+    /// Windows receives `/LANG` to suppress the NSIS language dialog.
+    async fn check(app_handle: &tauri::AppHandle) -> Result<Option<Update>> {
+        let verge_lang = Config::verge().await.latest_arc().language.clone();
+        if let Some(proxy) = local_proxy_url().await
+            && let Ok(builder) = Self::build_updater_builder(app_handle, verge_lang.as_deref(), Some(&proxy))
+            && let Ok(updater) = builder.build()
+        {
+            match tokio::time::timeout(Duration::from_secs(12), updater.check()).await {
+                Ok(Ok(result)) => return Ok(result),
+                Ok(Err(e)) => {
+                    logging!(warn, Type::System, "Updater check via local proxy failed, falling back to direct: {e}");
+                }
+                Err(_) => {
+                    logging!(warn, Type::System, "Updater check via local proxy timed out, falling back to direct");
+                }
+            }
+        }
+        let updater = Self::build_updater_builder(app_handle, verge_lang.as_deref(), None)?.build()?;
+        Ok(updater.check().await?)
     }
 
     async fn install(update: Update, bytes: Vec<u8>) -> Result<()> {
@@ -462,7 +570,7 @@ impl SilentUpdater {
             .with_context(|| format!("v{version} is no longer offered"))?;
         let bytes = match Self::verified_cache(app_handle, &update) {
             Some(bytes) => bytes,
-            None => download(&update, on_event).await?,
+            None => download(app_handle, &update, on_event).await?,
         };
         Ok((update, bytes))
     }
@@ -610,8 +718,7 @@ impl SilentUpdater {
 
         logging!(info, Type::System, "Silent updater: checking for updates...");
 
-        let updater = app_handle.updater()?;
-        let update = match updater.check().await {
+        let update = match Self::check(app_handle).await {
             Ok(Some(update)) => update,
             Ok(None) => {
                 logging!(info, Type::System, "Silent updater: no update available");
@@ -619,7 +726,7 @@ impl SilentUpdater {
             }
             Err(e) => {
                 logging!(warn, Type::System, "Silent updater: check failed: {e}");
-                return Err(e.into());
+                return Err(e);
             }
         };
 
@@ -646,7 +753,7 @@ impl SilentUpdater {
         } else {
             logging!(info, Type::System, "Silent updater: downloading v{version}...");
             let downloaded = tokio::select! {
-                bytes = download(&update, |_| {}) => Some(bytes),
+                bytes = download(app_handle, &update, |_| {}) => Some(bytes),
                 () = cancel.cancelled() => None,
             };
             let Some(bytes) = downloaded else {

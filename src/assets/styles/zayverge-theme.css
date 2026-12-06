@@ -787,6 +787,28 @@ html[data-lg-interacting] .layout.MuiPaper-root::after {
   color: var(--cv-label) !important;
   text-shadow: var(--cv-lg-text-glow);
 }
+.base-page > header .zay-home-newbtn.MuiButton-root {
+  min-width: 0 !important;
+  height: 22px !important;
+  padding: 0 9px !important;
+  border-radius: 999px !important;
+  font-size: 11px !important;
+  font-weight: 700 !important;
+  line-height: 1 !important;
+  letter-spacing: .02em !important;
+  text-transform: none !important;
+  color: #ffffff !important;
+  background: var(--cv-red) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .36), 0 2px 8px color-mix(in srgb, var(--cv-red) 38%, transparent) !important;
+  transition: transform 160ms var(--cv-spring), filter 160ms var(--cv-ease) !important;
+}
+.base-page > header .zay-home-newbtn.MuiButton-root:hover {
+  filter: brightness(1.06);
+  transform: translateY(-0.5px);
+}
+.base-page > header .zay-home-newbtn.MuiButton-root:active {
+  transform: scale(.96);
+}
 .base-page > header .MuiIconButton-root {
   color: var(--cv-label-2) !important;
   border-radius: 999px !important;
