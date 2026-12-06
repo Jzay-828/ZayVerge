@@ -12,6 +12,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { Options as ReactMarkdownOptions } from 'react-markdown'
 
+import type { Update } from '@tauri-apps/plugin-updater'
 import { BaseDialog, DialogRef } from '@/components/base'
 import { useUpdate } from '@/hooks/use-update'
 import type { DownloadEvent } from '@/services/bindings'
@@ -173,14 +174,20 @@ const remarkGitHubAlerts = (labels: Record<GitHubAlertType, string>) => {
   return visit
 }
 
-export function UpdateViewer({ ref }: { ref?: Ref<DialogRef> }) {
+export interface UpdateDialogRef extends DialogRef {
+  open: (overrideInfo?: Update | null) => void
+}
+
+export function UpdateViewer({ ref }: { ref?: Ref<UpdateDialogRef> }) {
   const { t, i18n } = useTranslation()
 
   const [open, setOpen] = useState(false)
+  const [overrideInfo, setOverrideInfo] = useState<Update | null>(null)
   const updateState = useUpdateState()
   const setUpdateState = useSetUpdateState()
 
-  const { updateInfo } = useUpdate()
+  const { updateInfo: cachedUpdateInfo } = useUpdate()
+  const updateInfo = overrideInfo ?? cachedUpdateInfo
 
   const [downloaded, setDownloaded] = useState(0)
   const [total, setTotal] = useState(0)
@@ -197,7 +204,10 @@ export function UpdateViewer({ ref }: { ref?: Ref<DialogRef> }) {
   }, [downloaded, total])
 
   useImperativeHandle(ref, () => ({
-    open: () => setOpen(true),
+    open: (info?: Update | null) => {
+      if (info) setOverrideInfo(info)
+      setOpen(true)
+    },
     close: () => setOpen(false),
   }))
 
