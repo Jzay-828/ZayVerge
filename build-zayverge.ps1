@@ -61,26 +61,19 @@ $exitCode = $LASTEXITCODE
 Write-Output "=== Tauri build exit code: $exitCode ==="
 if ($exitCode -ne 0) { exit $exitCode }
 
-# Assemble standalone runnable folder + signed NSIS installer + portable ZIP at D:\software\code\ZayVerge\release\
+# Output ONLY the new version's NSIS installer and portable ZIP into D:\software\code\ZayVerge\release\
+# (do NOT copy loose executables/resources/.sig, and do NOT delete older packages kept in release\)
 $relOut = "D:\software\code\ZayVerge\release"
-New-Item -ItemType Directory -Force -Path "$relOut\resources" | Out-Null
+New-Item -ItemType Directory -Force -Path $relOut | Out-Null
 
-# Try updating standalone release exe (skip gracefully if currently running)
-try { Copy-Item "$env:CARGO_TARGET_DIR\release\ZayVerge.exe" "$relOut\ZayVerge.exe" -Force -ErrorAction Stop } catch { Write-Warning "release\ZayVerge.exe is running; built binary is at $env:CARGO_TARGET_DIR\release\ZayVerge.exe" }
-try { Copy-Item "D:\software\code\ZayVerge\src-tauri\sidecar\verge-mihomo-x86_64-pc-windows-msvc.exe" "$relOut\verge-mihomo.exe" -Force -ErrorAction Stop } catch {}
-try { Copy-Item "D:\software\code\ZayVerge\src-tauri\sidecar\verge-mihomo-x86_64-pc-windows-msvc.exe" "$relOut\zayverge-mihomo.exe" -Force -ErrorAction Stop } catch {}
-try { Copy-Item "D:\software\code\ZayVerge\src-tauri\sidecar\verge-mihomo-alpha-x86_64-pc-windows-msvc.exe" "$relOut\verge-mihomo-alpha.exe" -Force -ErrorAction Stop } catch {}
-Copy-Item "D:\software\code\ZayVerge\src-tauri\resources\*" "$relOut\resources\" -Force
-
-# Copy signed NSIS setup exe & .sig
-Get-ChildItem (Join-Path $relOut "*") -Include "ZayVerge_*_x64-setup.exe","ZayVerge_*_x64-setup.exe.sig","ZayVerge_*_x64-portable.zip" -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+# Copy NSIS setup .exe only (.sig stays in $nsisDir for publish-update.ps1)
 if (Test-Path $nsisDir) {
-  Get-ChildItem (Join-Path $nsisDir "*") -Include "*.exe","*.sig" -File | ForEach-Object {
+  Get-ChildItem (Join-Path $nsisDir "*") -Include "*.exe" -File | ForEach-Object {
     Copy-Item $_.FullName (Join-Path $relOut $_.Name) -Force
   }
 }
 
-# Build clean portable ZIP from the freshly compiled target binary (always works even if release\ZayVerge.exe is running!)
+# Build clean portable ZIP from the freshly compiled target binary (staged in TEMP)
 $stageDir = Join-Path $env:TEMP "ZayVerge_portable_stage_$ver"
 Remove-Item $stageDir -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path "$stageDir\resources" | Out-Null
@@ -93,5 +86,5 @@ $portableZip = Join-Path $relOut "ZayVerge_${ver}_x64-portable.zip"
 Compress-Archive -Path "$stageDir\*" -DestinationPath $portableZip -CompressionLevel Optimal -Force
 Remove-Item $stageDir -Recurse -Force -ErrorAction SilentlyContinue
 
-Write-Output "=== Final ZayVerge v$ver Release Artifacts ==="
+Write-Output "=== ZayVerge v$ver Release Artifacts (old packages preserved) ==="
 Get-ChildItem $relOut | Select-Object Name, Length, LastWriteTime | Format-Table -AutoSize

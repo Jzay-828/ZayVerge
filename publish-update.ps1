@@ -57,16 +57,21 @@ if (-not $SkipBuild) {
 }
 
 $relDir = Join-Path $root "release"
+$targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "C:\Users\Public\zayverge-target" }
+$nsisDir = Join-Path $targetDir "release\bundle\nsis"
 $setupName = "ZayVerge_${Version}_x64-setup.exe"
 $sigName = "$setupName.sig"
 $portableName = "ZayVerge_${Version}_x64-portable.zip"
 
 $setupPath = Join-Path $relDir $setupName
-$sigPath = Join-Path $relDir $sigName
+$sigPath = Join-Path $nsisDir $sigName
+if (-not (Test-Path $sigPath)) {
+  $sigPath = Join-Path $relDir $sigName
+}
 $portablePath = Join-Path $relDir $portableName
 
 if (-not (Test-Path $setupPath)) { throw "未找到安装包: $setupPath" }
-if (-not (Test-Path $sigPath)) { throw "未找到签名文件: $sigPath（请确认私钥 C:\Users\枝安忆\.zayverge-keys\zayverge.key 存在）" }
+if (-not (Test-Path $sigPath)) { throw "未找到签名文件: $sigName（已检查 $nsisDir 与 $relDir，请确认私钥 C:\Users\枝安忆\.zayverge-keys\zayverge.key 存在）" }
 
 # 3. Generate Tauri v2 updater manifest latest.json
 Write-Host "=== [3/5] 生成自动更新清单 latest.json ===" -ForegroundColor Cyan
@@ -90,8 +95,12 @@ $latestObj = [ordered]@{
     }
   }
 }
-$latestPath = Join-Path $relDir "latest.json"
+$tmpPubDir = Join-Path $env:TEMP "ZayVerge_publish_$Version"
+New-Item -ItemType Directory -Force -Path $tmpPubDir | Out-Null
+$latestPath = Join-Path $tmpPubDir "latest.json"
 [System.IO.File]::WriteAllText($latestPath, ($latestObj | ConvertTo-Json -Depth 6), $utf8NoBom)
+
+try {
 
 # 4. Commit & push code + tag
 if (-not $SkipGitPush) {
@@ -177,6 +186,9 @@ foreach ($file in $filesToUpload) {
   }
   if ($proxy) { $upParams.Proxy = $proxy }
   Invoke-RestMethod @upParams | Out-Null
+}
+} finally {
+  Remove-Item $tmpPubDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 Write-Host "=== 发布完成！Release 地址: $($release.html_url) ===" -ForegroundColor Green
