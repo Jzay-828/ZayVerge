@@ -46,16 +46,29 @@ export function URI_Trojan(line: string): IProxyTrojanConfig {
   const path = getIfNotBlank(params.path)
 
   if (params.alpn) {
-    proxy.alpn = params.alpn.split(',')
+    const alpn = params.alpn
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+    if (alpn.length > 0) {
+      proxy.alpn = alpn
+    }
   }
-  if (params.sni) {
-    proxy.sni = params.sni
+  if (params.sni || params.peer) {
+    proxy.sni = params.sni || params.peer
   }
   if (Object.prototype.hasOwnProperty.call(params, 'skip-cert-verify')) {
     proxy['skip-cert-verify'] = parseBoolOrPresence(params['skip-cert-verify'])
+  } else if (Object.prototype.hasOwnProperty.call(params, 'allowInsecure')) {
+    proxy['skip-cert-verify'] = parseBoolOrPresence(params.allowInsecure)
+  } else if (Object.prototype.hasOwnProperty.call(params, 'insecure')) {
+    proxy['skip-cert-verify'] = parseBoolOrPresence(params.insecure)
   }
 
-  proxy.fingerprint = params.fingerprint ?? params.fp
+  // `fingerprint` is TLS cert SHA-256 pinning; `fp` / `client-fingerprint` is uTLS ClientHello preset.
+  if (params.fingerprint) {
+    proxy.fingerprint = params.fingerprint
+  }
 
   if (params.encryption) {
     const encryption = params.encryption.split(';')
@@ -68,10 +81,9 @@ export function URI_Trojan(line: string): IProxyTrojanConfig {
     }
   }
 
-  if (params['client-fingerprint']) {
-    proxy['client-fingerprint'] = params[
-      'client-fingerprint'
-    ] as ClientFingerprint
+  const clientFingerprint = params['client-fingerprint'] ?? params.fp
+  if (clientFingerprint) {
+    proxy['client-fingerprint'] = clientFingerprint as ClientFingerprint
   }
 
   if (proxy.network === 'ws') {
@@ -82,7 +94,9 @@ export function URI_Trojan(line: string): IProxyTrojanConfig {
       proxy['ws-opts'] = wsOpts
     }
   } else if (proxy.network === 'grpc') {
-    const serviceName = getIfNotBlank(path)
+    const serviceName = getIfNotBlank(
+      params.serviceName ?? params.servicename ?? params['service-name'] ?? path,
+    )
     if (serviceName) {
       proxy['grpc-opts'] = { 'grpc-service-name': serviceName }
     }

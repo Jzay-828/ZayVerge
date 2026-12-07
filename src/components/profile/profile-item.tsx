@@ -3,9 +3,11 @@ import {
   CheckBoxOutlineBlankRounded,
   CheckBoxRounded,
   DragIndicatorRounded,
+  FeaturedPlayListRounded,
   RefreshRounded,
 } from '@mui/icons-material'
 import {
+  Badge,
   Box,
   CircularProgress,
   IconButton,
@@ -52,9 +54,12 @@ import { openExternalUrl } from '@/utils/open-external-url'
 import parseTraffic from '@/utils/parse-traffic'
 
 import { EnhanceHint } from './enhance-hint'
+import { LogViewer } from './log-viewer'
 import { ProfileBox } from './profile-box'
 import { ProxiesEditorViewer } from './proxies-editor-viewer'
 import { QrViewer } from './qr-viewer'
+
+const EMPTY_SCRIPT_LOGS: [string, string][] = []
 const round = keyframes`
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
@@ -76,6 +81,7 @@ export interface ProfileItemProps {
   onSelectionChange?: () => void
   timerUpdateRevision: number
   completedUpdateRevision: number
+  scriptLogInfo?: [string, string][]
 }
 
 const ProfileItemBase = (props: ProfileItemProps) => {
@@ -95,7 +101,12 @@ const ProfileItemBase = (props: ProfileItemProps) => {
     onSelectionChange,
     timerUpdateRevision,
     completedUpdateRevision,
+    scriptLogInfo,
   } = props
+
+  const scriptEntries = scriptLogInfo ?? EMPTY_SCRIPT_LOGS
+  const hasScriptError = scriptEntries.some(([level]) => level === 'exception')
+  const [scriptLogOpen, setScriptLogOpen] = useState(false)
 
   const [element, setElement] = useState<Element | null>(null)
   const handleRef = useRef<HTMLButtonElement | null>(null)
@@ -732,7 +743,11 @@ const ProfileItemBase = (props: ProfileItemProps) => {
 
             <Typography
               sx={{
-                width: batchMode ? 'calc(100% - 56px)' : 'calc(100% - 36px)',
+                width: batchMode
+                  ? 'calc(100% - 56px)'
+                  : scriptEntries.length > 0 && hasUrl
+                    ? 'calc(100% - 62px)'
+                    : 'calc(100% - 36px)',
                 fontSize: '18px',
                 fontWeight: '600',
                 lineHeight: '26px',
@@ -745,6 +760,32 @@ const ProfileItemBase = (props: ProfileItemProps) => {
               {name}
             </Typography>
           </Box>
+
+          {scriptEntries.length > 0 && (
+            <IconButton
+              title={t('profiles.modals.logViewer.title')}
+              sx={{
+                position: 'absolute',
+                p: '3px',
+                top: -1,
+                right: hasUrl ? 23 : -5,
+              }}
+              size="small"
+              color={hasScriptError ? 'error' : 'inherit'}
+              onClick={(e) => {
+                e.stopPropagation()
+                setScriptLogOpen(true)
+              }}
+            >
+              {hasScriptError ? (
+                <Badge color="error" variant="dot" overlap="circular">
+                  <FeaturedPlayListRounded fontSize="small" />
+                </Badge>
+              ) : (
+                <FeaturedPlayListRounded fontSize="small" />
+              )}
+            </IconButton>
+          )}
 
           {hasUrl && (
             <IconButton
@@ -985,6 +1026,13 @@ const ProfileItemBase = (props: ProfileItemProps) => {
           {t('profiles.modals.confirmDelete.message')}
         </Typography>
       </BaseDialog>
+      {scriptLogOpen && (
+        <LogViewer
+          open={scriptLogOpen}
+          logInfo={scriptEntries}
+          onClose={() => setScriptLogOpen(false)}
+        />
+      )}
       {qrOpen && itemData.url && (
         <QrViewer
           open={true}

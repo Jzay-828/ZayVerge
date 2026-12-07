@@ -2,7 +2,10 @@ use crate::core::notify::NoticeStatus;
 use crate::core::notify::{Refresh, announce};
 use crate::{
     cmd,
-    config::{Config, PrfItem, PrfOption, profiles::profiles_update_item_safe},
+    config::{
+        Config, PrfItem, PrfOption,
+        profiles::{profiles_rollback_update_safe, profiles_snapshot_for_rollback, profiles_update_item_safe},
+    },
     core::{CoreManager, handle, tray, validate::ValidationOutcome},
     utils::help::{mask_err, mask_url},
 };
@@ -203,6 +206,12 @@ async fn perform_profile_update(
 pub async fn update_profile(uid: &String, option: Option<&PrfOption>, is_mannual_trigger: bool) -> Result<()> {
     let url_opt = should_update_profile(uid, is_mannual_trigger).await?;
 
+    let rollback_snapshot = if url_opt.is_some() {
+        profiles_snapshot_for_rollback(uid).await
+    } else {
+        None
+    };
+
     let profile_persisted = match url_opt {
         Some((url, opt)) => {
             perform_profile_update(uid, &url, opt.as_ref(), option, is_mannual_trigger).await?;
@@ -228,7 +237,31 @@ pub async fn update_profile(uid: &String, option: Option<&PrfOption>, is_mannual
                 };
                 let message = mask_err(&message);
                 let message = if profile_persisted {
-                    format!("订阅已保存，但未能确认已应用到内核: {message}")
+                    if let Some(snapshot) = rollback_snapshot {
+                        match profiles_rollback_update_safe(snapshot).await {
+                            Ok(()) => {
+                                logging!(
+                                    warn,
+                                    Type::Config,
+                                    "[订阅更新] 新订阅校验/应用失败，已自动回滚到上一个可用版本: {}",
+                                    message
+                                );
+                                let _ = CoreManager::global().update_config_forced().await;
+                                announce(Refresh::Profiles);
+                                format!("新订阅校验失败，已自动回滚到上一个可用版本: {message}")
+                            }
+                            Err(rb_err) => {
+                                logging!(
+                                    error,
+                                    Type::Config,
+                                    "[订阅更新] 回滚失败: {rb_err:#}; 原始错误: {message}"
+                                );
+                                format!("订阅校验失败且回滚出错: {message}")
+                            }
+                        }
+                    } else {
+                        format!("订阅已保存，但未能确认已应用到内核: {message}")
+                    }
                 } else {
                     message
                 };

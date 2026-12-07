@@ -4,6 +4,7 @@ use crate::{
     config::Config,
     core::{
         handle::Handle,
+        probe_core::EphemeralProbeCore,
         proxy_view::{GroupScope, ProxyViewBuilder, ProxyViewInput, ProxyViewV1},
         tray::Tray,
     },
@@ -20,7 +21,6 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tauri_plugin_mihomo::models::ProxyType;
 
 static BANDWIDTH_TEST_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
 
@@ -187,59 +187,6 @@ async fn run_tray_sync_loop() {
     }
 }
 
-struct GroupRestoreGuard {
-    group_name: String,
-    expected_node: String,
-    prev_node: Option<String>,
-    restored: bool,
-}
-
-impl GroupRestoreGuard {
-    fn new(group_name: String, expected_node: String, prev_node: Option<String>) -> Self {
-        Self {
-            group_name,
-            expected_node,
-            prev_node,
-            restored: false,
-        }
-    }
-
-    async fn restore(mut self) {
-        self.restored = true;
-        if let Some(prev) = self.prev_node.take() {
-            restore_group_if_unchanged(self.group_name.clone(), self.expected_node.clone(), prev).await;
-        }
-    }
-}
-
-impl Drop for GroupRestoreGuard {
-    fn drop(&mut self) {
-        if !self.restored
-            && let Some(prev) = self.prev_node.take()
-        {
-            let group_name = self.group_name.clone();
-            let expected_node = self.expected_node.clone();
-            AsyncHandler::spawn(move || async move {
-                restore_group_if_unchanged(group_name, expected_node, prev).await;
-            });
-        }
-    }
-}
-
-async fn restore_group_if_unchanged(group_name: String, expected_node: String, prev_node: String) {
-    let should_restore = match Handle::mihomo().get_proxies().await {
-        Ok(proxies) => proxies
-            .proxies
-            .get(&group_name)
-            .and_then(|g| g.now.as_deref())
-            .is_none_or(|now| now == expected_node),
-        Err(_) => true,
-    };
-    if should_restore {
-        let _ = Handle::mihomo().select_node_for_group(&group_name, &prev_node).await;
-    }
-}
-
 async fn download_probe(
     client: &reqwest::Client,
     url: &str,
@@ -303,53 +250,17 @@ async fn download_probe(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn test_proxy_bandwidth(group_name: String, node_name: String) -> CmdResult<ProxyBandwidthResult> {
+pub async fn test_proxy_bandwidth(_group_name: String, node_name: String) -> CmdResult<ProxyBandwidthResult> {
     let _guard = BANDWIDTH_TEST_LOCK.lock().await;
 
-    let current_mode = Config::clash()
+    // Run against an ephemeral isolated Mihomo core pinned strictly to the target node so
+    // live browsing, AI chats, TUN, and active group selections are never interrupted or misrouted.
+    let probe = EphemeralProbeCore::spawn_for_node(&node_name)
         .await
-        .latest_arc()
-        .0
-        .get("mode")
-        .and_then(|v| v.as_str())
-        .unwrap_or("rule")
-        .to_ascii_lowercase();
-    if current_mode == "direct" {
-        return Err(crate::cmd::CommandFailure::plain(
-            "当前处于直连模式，无法测速单个代理节点，请先切换到规则或全局模式",
-        ));
-    }
+        .map_err(|err| crate::cmd::CommandFailure::plain(format!("{err:#}")))?;
 
-    let mut restore_guard: Option<GroupRestoreGuard> = None;
-    if !group_name.is_empty() {
-        let proxies = Handle::mihomo().get_proxies().await.stringify_err()?;
-        if let Some(group) = proxies.proxies.get(&group_name) {
-            if current_mode == "global" && group_name != "GLOBAL" {
-                return Err(crate::cmd::CommandFailure::plain(
-                    "全局模式下仅支持测速 GLOBAL 分组中的节点，请切回规则模式或在 GLOBAL 分组测速",
-                ));
-            }
-            if group.proxy_type != ProxyType::Selector {
-                if group.now.as_deref() != Some(node_name.as_str()) {
-                    return Err(crate::cmd::CommandFailure::plain(
-                        "该分组为自动测速/故障转移组，无法直接切换指定节点，请在手动选择分组中测速",
-                    ));
-                }
-            } else if group.now.as_deref() != Some(node_name.as_str()) {
-                let prev = group.now.clone();
-                Handle::mihomo()
-                    .select_node_for_group(&group_name, &node_name)
-                    .await
-                    .map_err(|err| crate::cmd::CommandFailure::plain(format!("临时切换节点失败: {err}")))?;
-                restore_guard = Some(GroupRestoreGuard::new(group_name.clone(), node_name.clone(), prev));
-                tokio::time::sleep(Duration::from_millis(80)).await;
-            }
-        }
-    }
-
-    let port = crate::config::MixedPort::effective().await;
-    let client_res = reqwest::Proxy::all(format!("http://127.0.0.1:{port}"))
-        .map_err(|e| format!("创建代理失败: {e}"))
+    let client = reqwest::Proxy::all(probe.proxy_url())
+        .map_err(|e| crate::cmd::CommandFailure::plain(format!("创建测速代理失败: {e}")))
         .and_then(|proxy| {
             reqwest::Client::builder()
                 .use_rustls_tls()
@@ -359,46 +270,36 @@ pub async fn test_proxy_bandwidth(group_name: String, node_name: String) -> CmdR
                 .timeout(Duration::from_secs(12))
                 .proxy(proxy)
                 .build()
-                .map_err(|e| format!("创建测速客户端失败: {e}"))
-        });
+                .map_err(|e| crate::cmd::CommandFailure::plain(format!("创建测速客户端失败: {e}")))
+        })?;
 
-    let outcome = match client_res {
-        Ok(client) => {
-            let endpoints = [
-                ("Cloudflare", "https://speed.cloudflare.com/__down?bytes=10485760"),
-                ("OVH", "https://proof.ovh.net/files/10Mb.dat"),
-            ];
-            let mut last_err = String::from("测速失败");
-            let mut final_res: Option<ProxyBandwidthResult> = None;
+    let endpoints = [
+        ("Cloudflare", "https://speed.cloudflare.com/__down?bytes=10485760"),
+        ("OVH", "https://proof.ovh.net/files/10Mb.dat"),
+    ];
+    let mut last_err = String::from("测速失败");
+    let mut final_res: Option<ProxyBandwidthResult> = None;
 
-            for (source, url) in endpoints {
-                match download_probe(&client, url, Duration::from_secs(8)).await {
-                    Ok((bytes, duration_ms)) => {
-                        let secs = (duration_ms as f64) / 1000.0;
-                        let mbps = (((bytes as f64) * 8.0 / (secs * 1_000_000.0)) * 10.0).round() / 10.0;
-                        final_res = Some(ProxyBandwidthResult {
-                            node_name: node_name.clone(),
-                            mbps,
-                            bytes,
-                            duration_ms,
-                            source: source.into(),
-                        });
-                        break;
-                    }
-                    Err(err) => {
-                        last_err = err;
-                    }
-                }
+    for (source, url) in endpoints {
+        match download_probe(&client, url, Duration::from_secs(8)).await {
+            Ok((bytes, duration_ms)) => {
+                let secs = (duration_ms as f64) / 1000.0;
+                let mbps = (((bytes as f64) * 8.0 / (secs * 1_000_000.0)) * 10.0).round() / 10.0;
+                final_res = Some(ProxyBandwidthResult {
+                    node_name: node_name.clone(),
+                    mbps,
+                    bytes,
+                    duration_ms,
+                    source: source.into(),
+                });
+                break;
             }
-
-            final_res.ok_or_else(|| crate::cmd::CommandFailure::plain(last_err))
+            Err(err) => {
+                last_err = err;
+            }
         }
-        Err(err) => Err(crate::cmd::CommandFailure::plain(err)),
-    };
-
-    if let Some(guard) = restore_guard {
-        guard.restore().await;
     }
 
-    outcome
+    drop(probe);
+    final_res.ok_or_else(|| crate::cmd::CommandFailure::plain(last_err))
 }

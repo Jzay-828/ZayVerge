@@ -29,6 +29,8 @@ const VERSION_TIMEOUT_SECS: u64 = 20;
 const PACKAGE_TIMEOUT_SECS: u64 = 300;
 /// Well above any real core package, low enough that a wrong response cannot exhaust memory.
 const MAX_PACKAGE_BYTES: usize = 64 * 1024 * 1024;
+/// Hard ceiling on the uncompressed mihomo executable to prevent zip-bomb / gzip-bomb OOM/disk exhaustion.
+const MAX_UNPACKED_CORE_BYTES: u64 = 160 * 1024 * 1024;
 
 static STAGING_GENERATION: AtomicU64 = AtomicU64::new(0);
 /// `.rollback` and `.old` are fixed paths, so two upgrades must not overlap.
@@ -321,7 +323,13 @@ fn stage_core(target: &Path, package: &[u8], version: &str) -> Result<StagedCore
     let (path, mut file) = create_staging_file(directory, core_name)?;
     let staged = StagedCore { path };
 
-    unpack(package, &mut file).with_context(|| format!("failed to unpack the core package for {version}"))?;
+    let staged_sha256 = unpack(package, &mut file)
+        .with_context(|| format!("failed to unpack the core package for {version}"))?;
+    logging!(
+        info,
+        Type::Core,
+        "core upgrade: staged {version} binary sha256={staged_sha256}"
+    );
 
     #[cfg(unix)]
     {
@@ -376,19 +384,61 @@ fn create_staging_file(directory: &Path, core_name: &OsStr) -> Result<(PathBuf, 
     )
 }
 
+fn copy_bounded_with_sha256<R: std::io::Read>(reader: R, out: &mut File) -> Result<std::string::String> {
+    use sha2::{Digest as _, Sha256};
+    use std::io::{Read as _, Write as _};
+
+    let mut limited = reader.take(MAX_UNPACKED_CORE_BYTES + 1);
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut total: u64 = 0;
+
+    loop {
+        let n = limited.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        if total > MAX_UNPACKED_CORE_BYTES {
+            bail!(
+                "unpacked core binary exceeds safety limit ({} MiB)",
+                MAX_UNPACKED_CORE_BYTES / (1024 * 1024)
+            );
+        }
+        hasher.update(&buf[..n]);
+        out.write_all(&buf[..n])?;
+    }
+
+    if total == 0 {
+        bail!("unpacked core binary is empty");
+    }
+
+    let digest = hasher.finalize();
+    let mut hex = std::string::String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    Ok(hex)
+}
+
 #[cfg(windows)]
-fn unpack(package: &[u8], out: &mut File) -> Result<()> {
+fn unpack(package: &[u8], out: &mut File) -> Result<std::string::String> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(package)).context("invalid core archive")?;
-    let mut entry = archive.by_index(0).context("the core archive is empty")?;
-    std::io::copy(&mut entry, out).context("failed to extract the core")?;
-    Ok(())
+    let entry = archive.by_index(0).context("the core archive is empty")?;
+    if entry.size() > MAX_UNPACKED_CORE_BYTES {
+        bail!(
+            "core archive declares uncompressed size {} bytes, exceeding safety limit",
+            entry.size()
+        );
+    }
+    copy_bounded_with_sha256(entry, out).context("failed to extract the core")
 }
 
 #[cfg(not(windows))]
-fn unpack(package: &[u8], out: &mut File) -> Result<()> {
-    let mut decoder = flate2::read::GzDecoder::new(package);
-    std::io::copy(&mut decoder, out).context("failed to decompress the core")?;
-    Ok(())
+fn unpack(package: &[u8], out: &mut File) -> Result<std::string::String> {
+    let decoder = flate2::read::GzDecoder::new(package);
+    copy_bounded_with_sha256(decoder, out).context("failed to decompress the core")
 }
 
 impl StagedCore {

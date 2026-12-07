@@ -20,7 +20,7 @@
       "title": "批量操作"
     },
     "importForm": {
-      "placeholder": "订阅文件链接",
+      "placeholder": "订阅链接 或 节点链接 (vless://, hy2://, ss://, trojan:// ...)",
       "actions": {
         "paste": "粘贴"
       }
@@ -216,6 +216,23 @@
     },
     "qrViewer": {
       "title": "订阅二维码"
+    },
+    "nodeImport": {
+      "title": "导入单节点 / 节点列表",
+      "summary": "已自动识别并解析 {{count}} 个节点，请选择导入方式：",
+      "partialWarning": "有 {{count}} 条链接格式无效，已自动跳过",
+      "profileNameLabel": "独立配置名称",
+      "defaultBatchName": "自建节点 ({{count}} 个)",
+      "standaloneDesc": "由 {{count}} 个节点链接生成（含国内直连规则）",
+      "createStandalone": "生成独立配置（自动附带国内直连规则）",
+      "appendToCurrent": "追加到当前配置「{{profile}}」",
+      "appendUnavailable": "当前无可用激活配置，无法追加",
+      "appendHint": "追加模式会写入当前配置的扩展节点列表并置顶至主选择组，后续更新远程订阅时不会丢失。",
+      "standaloneSuccess": "已创建独立配置「{{name}}」（共 {{count}} 个节点）",
+      "appendSuccess": "已将 {{count}} 个节点追加到「{{profile}}」并生效",
+      "parseFailed": "节点链接解析失败",
+      "validationFailed": "新节点校验失败，已保留原配置",
+      "importFailed": "导入节点失败"
     }
   }
 }

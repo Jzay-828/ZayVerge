@@ -87,8 +87,9 @@
     },
     "contextMenu": {
       "testDelay": "测试延迟",
-      "testBandwidth": "测真实下载速率 (5 MB)",
+      "testBandwidth": "测真实下载速率（隔离）",
       "testingBandwidth": "测速中...",
+      "testAiUnlock": "测此节点 AI 可用性（隔离）",
       "copyName": "复制节点名称"
     },
     "title": {
@@ -127,6 +128,22 @@
         "REJECT": "拦截请求 (REJECT)",
         "REJECT-DROP": "丢弃请求 (REJECT-DROP)",
         "PASS": "跳过此项 (PASS)"
+      }
+    }
+  },
+  "modals": {
+    "nodeAi": {
+      "title": "节点 AI 可用性检测",
+      "isolatedHint": "独立隔离通道直连该节点，不切换当前分组、不中断正在进行的联网",
+      "recheck": "重新检测",
+      "checking": "正在通过该节点检测出口 IP 与 AI 服务...",
+      "exitIpFailed": "出口 IP 获取失败",
+      "region": "地区",
+      "status": {
+        "available": "可用",
+        "blocked": "受限",
+        "risky": "高风险",
+        "failed": "失败"
       }
     }
   }

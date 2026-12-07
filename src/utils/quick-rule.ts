@@ -193,13 +193,56 @@ export interface ApplyQuickRuleOptions {
   target: QuickRuleTarget
   policy: string
   closeConnectionId?: string
+  closeConnectionIds?: string[]
+}
+
+export interface AppliedQuickRuleResult {
+  ruleLine: string
+  rulesUid: string
+  previousYaml: string
+}
+
+export function collectMatchingConnectionIds(
+  connections: readonly IConnectionsItem[],
+  target: QuickRuleTarget,
+): string[] {
+  const ids: string[] = []
+  const targetVal = target.value.toLowerCase()
+  const ipBare = targetVal.split('/')[0]
+
+  for (const conn of connections) {
+    const meta = conn.metadata
+    if (target.ruleType === 'PROCESS-NAME') {
+      if ((meta.process ?? '').trim().toLowerCase() === targetVal) {
+        ids.push(conn.id)
+      }
+    } else if (target.ruleType === 'DOMAIN-SUFFIX') {
+      const host = (meta.host || '').trim().toLowerCase().replace(/\.$/, '')
+      if (host === targetVal || host.endsWith(`.${targetVal}`)) {
+        ids.push(conn.id)
+      }
+    } else if (
+      target.ruleType === 'IP-CIDR' ||
+      target.ruleType === 'IP-CIDR6'
+    ) {
+      const destIp = (meta.destinationIP || meta.host || '')
+        .trim()
+        .toLowerCase()
+        .split('%')[0]
+      if (destIp === ipBare) {
+        ids.push(conn.id)
+      }
+    }
+  }
+  return ids
 }
 
 export async function applyQuickRule({
   target,
   policy,
   closeConnectionId,
-}: ApplyQuickRuleOptions): Promise<string> {
+  closeConnectionIds,
+}: ApplyQuickRuleOptions): Promise<AppliedQuickRuleResult> {
   const profiles = await getProfiles()
   const current = profiles?.items?.find((item) => item?.uid === profiles.current)
   const rulesUid =
@@ -262,9 +305,22 @@ export async function applyQuickRule({
     throw new Error('SAVE_RULE_FAILED')
   }
 
+  const idsToClose = new Set<string>(closeConnectionIds ?? [])
   if (closeConnectionId) {
-    await closeConnection(closeConnectionId).catch(() => {})
+    idsToClose.add(closeConnectionId)
+  }
+  if (idsToClose.size > 0) {
+    await Promise.allSettled(
+      [...idsToClose].map((id) => closeConnection(id)),
+    )
   }
 
-  return ruleLine
+  return { ruleLine, rulesUid, previousYaml: rawYaml }
+}
+
+export async function undoQuickRule(
+  rulesUid: string,
+  previousYaml: string,
+): Promise<boolean> {
+  return saveProfileFile(rulesUid, previousYaml)
 }

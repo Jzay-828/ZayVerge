@@ -522,6 +522,10 @@ export async function checkNetworkDiagnostics() {
   return commands.checkNetworkDiagnostics()
 }
 
+export async function checkNodeAiUnlock(nodeName: string) {
+  return commands.checkNodeAiUnlock(nodeName)
+}
+
 export async function testProxyBandwidth(groupName: string, nodeName: string) {
   return commands.testProxyBandwidth(groupName, nodeName)
 }

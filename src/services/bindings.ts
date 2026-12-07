@@ -234,6 +234,8 @@ export const commands = {
     __TAURI_INVOKE<UnlockItem>('check_media_unlock_item', { name }),
   checkNetworkDiagnostics: () =>
     __TAURI_INVOKE<NetworkDiagnostics>('check_network_diagnostics'),
+  checkNodeAiUnlock: (nodeName: string) =>
+    __TAURI_INVOKE<NodeAiCheckResult>('check_node_ai_unlock', { nodeName }),
   testProxyBandwidth: (groupName: string, nodeName: string) =>
     __TAURI_INVOKE<ProxyBandwidthResult>('test_proxy_bandwidth', {
       groupName,
@@ -248,6 +250,19 @@ export type AiServiceCheck = {
   region: string | null
   latency_ms: number | null
   detail: string
+  check_time: string
+}
+
+export type NodeAiCheckResult = {
+  node_name: string
+  resolved_node: string
+  exit_ip: string | null
+  country: string | null
+  country_code: string | null
+  city: string | null
+  isp: string | null
+  asn: string | null
+  ai_checks: AiServiceCheck[]
   check_time: string
 }
 

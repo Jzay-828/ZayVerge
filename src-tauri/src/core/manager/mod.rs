@@ -7,12 +7,13 @@ use anyhow::Result;
 use arc_swap::{ArcSwap, ArcSwapOption};
 use clash_verge_logging::{LogRing, Type, logging, logging_error};
 use std::{
+    collections::VecDeque,
     fmt,
     sync::{
         Arc, LazyLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 use tauri_plugin_shell::process::CommandChild;
 
@@ -82,6 +83,40 @@ pub enum CoreFailure {
     ServiceCoreStopped(String),
 }
 
+const SIDECAR_CRASH_WINDOW: Duration = Duration::from_secs(120);
+const SIDECAR_MAX_AUTO_RESTARTS: usize = 3;
+
+#[derive(Debug, Default)]
+pub(super) struct SidecarCrashBudget {
+    recent_crashes: VecDeque<Instant>,
+}
+
+impl SidecarCrashBudget {
+    /// Records an unexpected crash at `now` and returns `Some((attempt, backoff))` if bounded
+    /// auto-restart is allowed, or `None` once the crash-loop threshold is exceeded.
+    pub(super) fn record_and_plan(&mut self, now: Instant) -> Option<(usize, Duration)> {
+        while self
+            .recent_crashes
+            .front()
+            .is_some_and(|ts| now.saturating_duration_since(*ts) > SIDECAR_CRASH_WINDOW)
+        {
+            self.recent_crashes.pop_front();
+        }
+        if self.recent_crashes.len() >= SIDECAR_MAX_AUTO_RESTARTS {
+            return None;
+        }
+        self.recent_crashes.push_back(now);
+        let attempt = self.recent_crashes.len();
+        let backoff = Duration::from_secs(1u64 << (attempt - 1));
+        Some((attempt, backoff))
+    }
+
+    #[cfg(test)]
+    pub(super) fn reset(&mut self) {
+        self.recent_crashes.clear();
+    }
+}
+
 #[derive(Debug)]
 pub struct CoreManager {
     /// The Run State this manager reports transitions to.
@@ -96,6 +131,7 @@ pub struct CoreManager {
     config_update_in_progress: AtomicBool,
     core_readiness_state: AtomicU64,
     startup_error: parking_lot::Mutex<Option<CoreFailure>>,
+    sidecar_crash_budget: parking_lot::Mutex<SidecarCrashBudget>,
     sidecar_exit: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     // 串行化 start/stop/restart 和 sidecar→service 交接。
     // 锁序固定为 config_update_in_progress → lifecycle_lock。
@@ -125,6 +161,7 @@ impl Default for CoreManager {
             config_update_in_progress: AtomicBool::new(false),
             core_readiness_state: AtomicU64::new(0),
             startup_error: parking_lot::Mutex::new(None),
+            sidecar_crash_budget: parking_lot::Mutex::new(SidecarCrashBudget::default()),
             sidecar_exit: tokio::sync::Mutex::new(None),
             lifecycle_lock: tokio::sync::Mutex::new(()),
             #[cfg(target_os = "windows")]
@@ -235,6 +272,14 @@ impl CoreManager {
                 Err(changed) => current = changed,
             }
         }
+    }
+
+    pub(super) fn plan_sidecar_auto_restart(&self) -> Option<(usize, Duration)> {
+        self.sidecar_crash_budget.lock().record_and_plan(Instant::now())
+    }
+
+    pub(crate) fn core_readiness_state_raw(&self) -> u64 {
+        self.core_readiness_state.load(Ordering::Acquire)
     }
 
     pub(crate) fn current_core_readiness_generation(&self) -> Option<u64> {
@@ -366,5 +411,34 @@ mod startup_error_tests {
         for _ in 0..2 {
             assert_eq!(manager.get_startup_error().as_ref(), Some(&failure));
         }
+    }
+
+    #[test]
+    fn sidecar_crash_budget_enforces_backoff_and_sliding_window() {
+        let mut budget = super::SidecarCrashBudget::default();
+        let t0 = std::time::Instant::now();
+
+        assert_eq!(budget.record_and_plan(t0), Some((1, std::time::Duration::from_secs(1))));
+        assert_eq!(
+            budget.record_and_plan(t0 + std::time::Duration::from_secs(5)),
+            Some((2, std::time::Duration::from_secs(2)))
+        );
+        assert_eq!(
+            budget.record_and_plan(t0 + std::time::Duration::from_secs(10)),
+            Some((3, std::time::Duration::from_secs(4)))
+        );
+        assert_eq!(budget.record_and_plan(t0 + std::time::Duration::from_secs(15)), None);
+
+        let after_window = t0 + super::SIDECAR_CRASH_WINDOW + std::time::Duration::from_secs(20);
+        assert_eq!(
+            budget.record_and_plan(after_window),
+            Some((1, std::time::Duration::from_secs(1)))
+        );
+
+        budget.reset();
+        assert_eq!(
+            budget.record_and_plan(after_window),
+            Some((1, std::time::Duration::from_secs(1)))
+        );
     }
 }

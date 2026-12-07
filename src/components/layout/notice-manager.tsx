@@ -2,6 +2,7 @@ import { CloseRounded } from '@mui/icons-material'
 import {
   Snackbar,
   Alert,
+  Button,
   IconButton,
   Link,
   Box,
@@ -352,6 +353,31 @@ export const NoticeManager: React.FC<NoticeManagerProps> = ({ position }) => {
                 spacing={0.5}
                 sx={{ alignItems: 'center' }}
               >
+                {notice.action && (
+                  <Button
+                    size="small"
+                    color="inherit"
+                    variant="outlined"
+                    sx={{
+                      minWidth: 0,
+                      px: 1,
+                      py: 0.25,
+                      fontSize: 12,
+                      lineHeight: 1.3,
+                      borderColor: 'currentColor',
+                      textTransform: 'none',
+                    }}
+                    onClick={() => {
+                      const fn = notice.action?.onClick
+                      handleClose(notice.id)
+                      if (fn) {
+                        void Promise.resolve(fn())
+                      }
+                    }}
+                  >
+                    {notice.action.label}
+                  </Button>
+                )}
                 <IconButton
                   size="small"
                   color="inherit"

@@ -449,15 +449,75 @@ impl CoreManager {
             }
         }
         self.core_stopped();
+        let stopped_state = self.core_readiness_state_raw();
         #[cfg(target_os = "macos")]
         crate::utils::resolve::dns::sync_public_dns().await;
-        if !handle::Handle::global().is_exiting() {
+        drop(_life);
+
+        if handle::Handle::global().is_exiting() {
+            return;
+        }
+
+        if let Some((attempt, backoff)) = self.plan_sidecar_auto_restart() {
+            logging!(
+                warn,
+                Type::Core,
+                "Sidecar exited unexpectedly (PID {terminated_pid}); system proxy cleared, scheduling auto-restart attempt {attempt}/3 in {}s",
+                backoff.as_secs()
+            );
+            schedule_sidecar_auto_restart(attempt, backoff, stopped_state);
+        } else {
+            logging!(
+                error,
+                Type::Core,
+                "Sidecar crash-loop protection tripped (>3 exits within 120s); keeping core stopped and system proxy cleared"
+            );
             handle::Handle::notice(
                 crate::core::notify::NoticeStatus::CoreStartError,
-                "内核意外退出，已自动关闭系统代理以避免断网，请重新启动内核或重启应用",
+                "内核在短时间内多次异常退出，为避免死循环已暂停自动重启，并已关闭系统代理防止断网，请检查当前配置或日志",
             );
         }
     }
+}
+
+/// Separate synchronous boundary breaks the recursive `async fn` opaque-type cycle between
+/// `start_core_by_sidecar` -> `clear_terminated_sidecar` -> `start_core`.
+fn schedule_sidecar_auto_restart(attempt: usize, backoff: std::time::Duration, stopped_state: u64) {
+    crate::process::AsyncHandler::spawn(move || async move {
+        tokio::time::sleep(backoff).await;
+        let manager = CoreManager::global();
+        if handle::Handle::global().is_exiting()
+            || !matches!(*manager.get_running_mode(), RunningMode::NotRunning)
+            || manager.core_readiness_state_raw() != stopped_state
+        {
+            return;
+        }
+        match manager.start_core().await {
+            Ok(()) => {
+                logging!(
+                    info,
+                    Type::Core,
+                    "Sidecar auto-restart attempt {attempt}/3 succeeded"
+                );
+                handle::Handle::refresh_clash();
+                handle::Handle::notice(
+                    crate::core::notify::NoticeStatus::Info,
+                    format!("内核异常退出，已自动重启并恢复连接（第 {attempt}/3 次）"),
+                );
+            }
+            Err(err) => {
+                logging!(
+                    error,
+                    Type::Core,
+                    "Sidecar auto-restart attempt {attempt}/3 failed: {err:#}"
+                );
+                handle::Handle::notice(
+                    crate::core::notify::NoticeStatus::CoreStartError,
+                    format!("内核异常退出且自动重启失败，已关闭系统代理避免断网: {err}"),
+                );
+            }
+        }
+    });
 }
 
 /// Drops a `cache.db` the current user cannot write before handing the directory to the core.

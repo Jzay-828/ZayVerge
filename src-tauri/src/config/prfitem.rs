@@ -411,6 +411,11 @@ impl PrfItem {
             selected: None,
             extra,
             option: Some(PrfOption {
+                user_agent,
+                with_proxy: option.and_then(|o| o.with_proxy),
+                self_proxy: option.and_then(|o| o.self_proxy),
+                danger_accept_invalid_certs: option.and_then(|o| o.danger_accept_invalid_certs),
+                timeout_seconds: option.and_then(|o| o.timeout_seconds),
                 update_interval,
                 merge,
                 script,
@@ -418,7 +423,6 @@ impl PrfItem {
                 proxies,
                 groups,
                 allow_auto_update,
-                ..PrfOption::default()
             }),
             home,
             updated: Some(chrono::Local::now().timestamp() as usize),

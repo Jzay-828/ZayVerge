@@ -87,8 +87,9 @@
     },
     "contextMenu": {
       "testDelay": "Test Delay",
-      "testBandwidth": "Test Download Speed (5 MB)",
+      "testBandwidth": "Test Download Speed (Isolated)",
       "testingBandwidth": "Measuring speed...",
+      "testAiUnlock": "Check AI Unlock (Isolated)",
       "copyName": "Copy Node Name"
     },
     "title": {
@@ -127,6 +128,22 @@
         "REJECT": "Intercepts requests (REJECT)",
         "REJECT-DROP": "Discards requests (REJECT-DROP)",
         "PASS": "Skips this rule when matched (PASS)"
+      }
+    }
+  },
+  "modals": {
+    "nodeAi": {
+      "title": "Node AI Unlock Check",
+      "isolatedHint": "Probes this exact node in isolation without switching active groups or interrupting traffic",
+      "recheck": "Re-check",
+      "checking": "Checking exit IP & AI services via this node...",
+      "exitIpFailed": "Failed to resolve exit IP",
+      "region": "Region",
+      "status": {
+        "available": "Available",
+        "blocked": "Blocked",
+        "risky": "Risky",
+        "failed": "Failed"
       }
     }
   }

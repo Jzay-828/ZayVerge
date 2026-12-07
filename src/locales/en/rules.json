@@ -8,6 +8,22 @@
         "update": "Update"
       }
     },
+    "actions": {
+      "customRules": "Custom Rules",
+      "customRulesTooltip": "View or edit custom prepend rules for the active profile"
+    },
+    "tester": {
+      "toggle": "Test Route",
+      "placeholder": "Enter domain, URL, IP or process (e.g. claude.ai / 1.1.1.1 / curl.exe) and press Enter",
+      "run": "Test",
+      "locate": "Locate Row",
+      "mode": {
+        "rule": "Rule Mode",
+        "global": "Global Mode",
+        "direct": "Direct Mode"
+      },
+      "dynamicNote": "Note: {{count}} RULE-SET / GEOSITE / GEOIP rule(s) precede this match and are not expanded locally"
+    },
     "title": "Rules"
   },
   "feedback": {

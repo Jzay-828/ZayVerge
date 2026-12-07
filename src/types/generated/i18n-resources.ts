@@ -12,12 +12,17 @@ export interface TranslationResources {
           closeConnection: string
           closed: string
           noRulesProfile: string
+          pauseRefresh: string
           quickRuleTitle: string
+          resumeRefresh: string
           ruleAdded: string
           ruleAddFailed: string
+          ruleUndoFailed: string
+          ruleUndone: string
           siteDirect: string
           siteProxy: string
           siteReject: string
+          undoRule: string
           viewDetail: string
         }
         columnManager: {
@@ -381,6 +386,23 @@ export interface TranslationResources {
         logViewer: {
           title: string
         }
+        nodeImport: {
+          appendHint: string
+          appendSuccess: string
+          appendToCurrent: string
+          appendUnavailable: string
+          createStandalone: string
+          defaultBatchName: string
+          importFailed: string
+          parseFailed: string
+          partialWarning: string
+          profileNameLabel: string
+          standaloneDesc: string
+          standaloneSuccess: string
+          summary: string
+          title: string
+          validationFailed: string
+        }
         profileForm: {
           errors: {
             saveFailed: string
@@ -529,6 +551,22 @@ export interface TranslationResources {
           invalidTestUrl: string
         }
       }
+      modals: {
+        nodeAi: {
+          checking: string
+          exitIpFailed: string
+          isolatedHint: string
+          recheck: string
+          region: string
+          status: {
+            available: string
+            blocked: string
+            failed: string
+            risky: string
+          }
+          title: string
+        }
+      }
       page: {
         actions: {
           clearChainConfig: string
@@ -554,6 +592,7 @@ export interface TranslationResources {
         }
         contextMenu: {
           copyName: string
+          testAiUnlock: string
           testBandwidth: string
           testDelay: string
           testingBandwidth: string
@@ -698,6 +737,10 @@ export interface TranslationResources {
         }
       }
       page: {
+        actions: {
+          customRules: string
+          customRulesTooltip: string
+        }
         provider: {
           actions: {
             update: string
@@ -705,6 +748,18 @@ export interface TranslationResources {
           }
           dialogTitle: string
           trigger: string
+        }
+        tester: {
+          dynamicNote: string
+          locate: string
+          mode: {
+            direct: string
+            global: string
+            rule: string
+          }
+          placeholder: string
+          run: string
+          toggle: string
         }
         title: string
       }

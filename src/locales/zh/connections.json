@@ -34,7 +34,12 @@
       "appProxy": "让此软件强制代理",
       "ruleAdded": "已生效分流规则：{{rule}}",
       "ruleAddFailed": "添加分流规则失败",
-      "noRulesProfile": "当前订阅未启用扩展规则，无法写入快捷规则"
+      "noRulesProfile": "当前订阅未启用扩展规则，无法写入快捷规则",
+      "undoRule": "撤销",
+      "ruleUndone": "已撤销分流规则：{{rule}}",
+      "ruleUndoFailed": "撤销分流规则失败",
+      "pauseRefresh": "暂停刷新列表（便于查看与右键）",
+      "resumeRefresh": "恢复实时刷新"
     },
     "columnManager": {
       "title": "列设置",

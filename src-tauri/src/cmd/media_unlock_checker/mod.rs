@@ -36,6 +36,20 @@ pub struct NetworkDiagnostics {
     pub check_time: String,
 }
 
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
+pub struct NodeAiCheckResult {
+    pub node_name: String,
+    pub resolved_node: String,
+    pub exit_ip: Option<String>,
+    pub country: Option<String>,
+    pub country_code: Option<String>,
+    pub city: Option<String>,
+    pub isp: Option<String>,
+    pub asn: Option<String>,
+    pub ai_checks: Vec<AiServiceCheck>,
+    pub check_time: String,
+}
+
 #[command]
 #[specta::specta]
 pub fn get_unlock_items() -> Vec<UnlockItem> {
@@ -58,9 +72,8 @@ async fn create_client() -> Result<Client, String> {
         .map_err(|error| format!("创建HTTP客户端失败: {error}"))
 }
 
-async fn create_diag_proxy_client() -> Result<Client, String> {
-    let port = crate::config::MixedPort::effective().await;
-    let proxy = Proxy::all(format!("http://127.0.0.1:{port}")).map_err(|error| format!("创建代理失败: {error}"))?;
+fn build_diag_proxy_client(proxy_url: &str) -> Result<Client, String> {
+    let proxy = Proxy::all(proxy_url).map_err(|error| format!("创建代理失败: {error}"))?;
 
     Client::builder()
         .use_rustls_tls()
@@ -72,6 +85,11 @@ async fn create_diag_proxy_client() -> Result<Client, String> {
         .proxy(proxy)
         .build()
         .map_err(|error| format!("创建诊断客户端失败: {error}"))
+}
+
+async fn create_diag_proxy_client() -> Result<Client, String> {
+    let port = crate::config::MixedPort::effective().await;
+    build_diag_proxy_client(&format!("http://127.0.0.1:{port}"))
 }
 
 fn parse_cf_trace_loc(body: &str) -> Option<String> {
@@ -484,6 +502,39 @@ pub async fn check_network_diagnostics() -> Result<NetworkDiagnostics, String> {
         direct_ipv6: if ipv6_direct_exposed { direct_ipv6 } else { None },
         tun_enabled,
         dns_enhanced_mode,
+        ai_checks: vec![claude, openai, gemini, github],
+        check_time: Local::now().format("%H:%M:%S").to_string(),
+    })
+}
+
+#[command]
+#[specta::specta]
+pub async fn check_node_ai_unlock(node_name: String) -> Result<NodeAiCheckResult, String> {
+    let probe = crate::core::probe_core::EphemeralProbeCore::spawn_for_node(&node_name)
+        .await
+        .map_err(|err| format!("{err:#}"))?;
+    let resolved_node = probe.resolved_node().to_owned();
+    let client = build_diag_proxy_client(&probe.proxy_url())?;
+
+    let (exit_ip, claude, openai, gemini, github) = tokio::join!(
+        probe_exit_ip(&client),
+        check_claude(&client),
+        check_openai(&client),
+        check_gemini(&client),
+        check_github(&client),
+    );
+
+    drop(probe);
+
+    Ok(NodeAiCheckResult {
+        node_name,
+        resolved_node,
+        exit_ip: exit_ip.ip,
+        country: exit_ip.country,
+        country_code: exit_ip.country_code,
+        city: exit_ip.city,
+        isp: exit_ip.isp,
+        asn: exit_ip.asn,
         ai_checks: vec![claude, openai, gemini, github],
         check_time: Local::now().format("%H:%M:%S").to_string(),
     })

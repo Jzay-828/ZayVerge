@@ -6,10 +6,11 @@ pub mod lightweight;
 pub mod listener;
 pub mod logger;
 pub mod manager;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub mod network_watch;
 pub mod notify;
 pub(crate) mod owner_identity;
+pub mod probe_core;
 pub mod proxy_control;
 pub mod proxy_view;
 pub mod runstate;

@@ -464,7 +464,105 @@ pub(crate) async fn profiles_save_file_safe() -> Result<()> {
         .await
 }
 
+pub(crate) struct ProfileUpdateSnapshot {
+    pub(crate) uid: String,
+    pub(crate) file: Option<String>,
+    pub(crate) prev_bytes: Option<Vec<u8>>,
+    pub(crate) extra: Option<super::PrfExtra>,
+    pub(crate) updated: Option<usize>,
+    pub(crate) home: Option<String>,
+    pub(crate) option: Option<PrfOption>,
+}
+
+pub(crate) async fn profiles_snapshot_for_rollback(uid: &str) -> Option<ProfileUpdateSnapshot> {
+    let profiles = Config::profiles().await;
+    let profiles_arc = profiles.latest_arc();
+    let item = profiles_arc.get_item(uid).ok()?;
+    let file = item.file.clone();
+    let prev_bytes = if let Some(file_name) = file.as_deref()
+        && let Ok(dir) = dirs::app_profiles_dir()
+    {
+        fs::read(dir.join(file_name)).await.ok()
+    } else {
+        None
+    };
+
+    Some(ProfileUpdateSnapshot {
+        uid: String::from(uid),
+        file,
+        prev_bytes,
+        extra: item.extra,
+        updated: item.updated,
+        home: item.home.clone(),
+        option: item.option.clone(),
+    })
+}
+
+pub(crate) async fn profiles_rollback_update_safe(snapshot: ProfileUpdateSnapshot) -> Result<()> {
+    let _write_guard = PROFILE_WRITE_LOCK.lock().await;
+    if let (Some(file_name), Some(prev_bytes)) = (snapshot.file.as_deref(), snapshot.prev_bytes.as_ref()) {
+        let path = dirs::app_profiles_dir()?.join(file_name);
+        fs::write(&path, prev_bytes)
+            .await
+            .with_context(|| format!("failed to restore profile file \"{file_name}\" during rollback"))?;
+    }
+
+    let uid = snapshot.uid;
+    let extra = snapshot.extra;
+    let updated = snapshot.updated;
+    let home = snapshot.home;
+    let option = snapshot.option;
+    let file = snapshot.file;
+
+    Config::profiles()
+        .await
+        .with_data_modify(|mut profiles| async move {
+            if let Some(items) = profiles.items.as_mut() {
+                for each in items.iter_mut() {
+                    if each.uid.as_deref() == Some(uid.as_str()) {
+                        each.extra = extra;
+                        each.updated = updated;
+                        each.home = home;
+                        each.option = option;
+                        each.file = file;
+                        break;
+                    }
+                }
+            }
+            profiles.save_file().await?;
+            Ok((profiles, ()))
+        })
+        .await
+}
+
 pub(crate) async fn profiles_update_item_safe(index: &str, item: &mut PrfItem) -> Result<()> {
+    let _write_guard = PROFILE_WRITE_LOCK.lock().await;
+    // Keep a `.prev.yaml` safety copy alongside the profile before overwriting it.
+    if item.file_data.is_some()
+        && let Ok(dir) = dirs::app_profiles_dir()
+    {
+        let existing_file = Config::profiles()
+            .await
+            .latest_arc()
+            .get_item(index)
+            .ok()
+            .and_then(|e| e.file.clone());
+        if let Some(file_name) = existing_file {
+            let live_path = dir.join(file_name.as_str());
+            if live_path.exists() {
+                let prev_path = dir.join(format!("{index}.prev.yaml"));
+                if let Err(err) = fs::copy(&live_path, &prev_path).await {
+                    logging!(
+                        warn,
+                        Type::Config,
+                        "Failed to write profile backup {}: {err:#}",
+                        prev_path.display()
+                    );
+                }
+            }
+        }
+    }
+
     Config::profiles()
         .await
         .with_data_modify(|mut profiles| async move {

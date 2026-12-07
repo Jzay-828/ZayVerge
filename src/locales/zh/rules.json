@@ -8,6 +8,22 @@
         "update": "更新"
       }
     },
+    "actions": {
+      "customRules": "自定义规则",
+      "customRulesTooltip": "查看或编辑当前订阅的前置自定义规则（含连接页快捷分流）"
+    },
+    "tester": {
+      "toggle": "测试路由",
+      "placeholder": "输入域名、完整网址、IP 或进程名（如 claude.ai / 1.1.1.1 / curl.exe），回车测试走向",
+      "run": "测试",
+      "locate": "定位该行",
+      "mode": {
+        "rule": "规则模式",
+        "global": "全局模式",
+        "direct": "直连模式"
+      },
+      "dynamicNote": "注：该行之前存在 {{count}} 条 RULE-SET / GEOSITE / GEOIP 动态规则，本地静态模拟未展开云端规则集"
+    },
     "title": "规则"
   },
   "feedback": {

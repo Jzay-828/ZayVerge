@@ -20,7 +20,7 @@
       "title": "Batch Operations"
     },
     "importForm": {
-      "placeholder": "Profile URL",
+      "placeholder": "Profile URL or node URI (vless://, hy2://, ss://, trojan:// ...)",
       "actions": {
         "paste": "Paste"
       }
@@ -216,6 +216,23 @@
     },
     "qrViewer": {
       "title": "Subscription QR Code"
+    },
+    "nodeImport": {
+      "title": "Import Proxy Node(s)",
+      "summary": "Detected {{count}} proxy node(s). Choose how to import:",
+      "partialWarning": "Skipped {{count}} invalid node link(s)",
+      "profileNameLabel": "Standalone Profile Name",
+      "defaultBatchName": "Imported Nodes ({{count}})",
+      "standaloneDesc": "Generated from {{count}} node URI(s) with CN direct rules",
+      "createStandalone": "Create Standalone Profile (with CN Direct Rules)",
+      "appendToCurrent": "Append to Active Profile ({{profile}})",
+      "appendUnavailable": "No active profile available to append to",
+      "appendHint": "Appending saves nodes to the active profile's extension proxies and keeps them across remote subscription updates.",
+      "standaloneSuccess": "Created profile \"{{name}}\" ({{count}} node(s))",
+      "appendSuccess": "Appended {{count}} node(s) to \"{{profile}}\"",
+      "parseFailed": "Failed to parse proxy URI",
+      "validationFailed": "New nodes failed validation; existing config kept",
+      "importFailed": "Failed to import node(s)"
     }
   }
 }

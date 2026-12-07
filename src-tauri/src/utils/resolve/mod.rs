@@ -76,7 +76,7 @@ async fn resolve_setup() {
     Config::verify_config_initialization().await;
 
     // Live before the core starts, so a service appearing mid-start is not missed.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     crate::core::network_watch::start();
 
     let core_init = AsyncHandler::spawn(|| async {

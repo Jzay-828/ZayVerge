@@ -91,7 +91,9 @@ export function URI_VLESS(line: string): IProxyVlessConfig {
     uuid,
   }
 
-  proxy.encryption = params.encryption === 'none' ? '' : params.encryption
+  if (params.encryption && params.encryption !== 'none') {
+    proxy.encryption = params.encryption
+  }
 
   proxy.tls = (params.security && params.security !== 'none') || undefined
   if (isShadowrocket && parseBool(params.tls) === true) {
@@ -102,10 +104,31 @@ export function URI_VLESS(line: string): IProxyVlessConfig {
   proxy.servername = params.sni || params.peer
   proxy.flow = parseVlessFlow(params.flow)
 
-  proxy['client-fingerprint'] = params.fp as ClientFingerprint
-  proxy.alpn = params.alpn ? params.alpn.split(',') : undefined
+  if (params.fp || params['client-fingerprint']) {
+    proxy['client-fingerprint'] = (params['client-fingerprint'] ??
+      params.fp) as ClientFingerprint
+  }
+  if (params.alpn) {
+    const alpn = params.alpn
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+    if (alpn.length > 0) {
+      proxy.alpn = alpn
+    }
+  }
   if (Object.prototype.hasOwnProperty.call(params, 'allowInsecure')) {
     proxy['skip-cert-verify'] = parseBoolOrPresence(params.allowInsecure)
+  } else if (Object.prototype.hasOwnProperty.call(params, 'insecure')) {
+    proxy['skip-cert-verify'] = parseBoolOrPresence(params.insecure)
+  } else if (Object.prototype.hasOwnProperty.call(params, 'skip-cert-verify')) {
+    proxy['skip-cert-verify'] = parseBoolOrPresence(params['skip-cert-verify'])
+  }
+  const packetEncoding = getIfNotBlank(
+    params['packet-encoding'] ?? params.packetEncoding,
+  )
+  if (packetEncoding) {
+    proxy['packet-encoding'] = packetEncoding
   }
 
   if (params.security === 'reality') {
@@ -141,10 +164,6 @@ export function URI_VLESS(line: string): IProxyVlessConfig {
     } else {
       network = 'tcp'
     }
-
-    if (params.type === 'ws') {
-      httpupgrade = true
-    }
   }
 
   proxy.network = network
@@ -156,7 +175,12 @@ export function URI_VLESS(line: string): IProxyVlessConfig {
     switch (proxy.network) {
       case 'grpc':
         {
-          const serviceName = getIfNotBlank(path)
+          const serviceName = getIfNotBlank(
+            params.serviceName ??
+              params.servicename ??
+              params['service-name'] ??
+              path,
+          )
           if (serviceName) {
             proxy['grpc-opts'] = { 'grpc-service-name': serviceName }
           }

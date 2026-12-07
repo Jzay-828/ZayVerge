@@ -5,6 +5,8 @@ import {
   CloseRounded,
   DeleteForeverRounded,
   InfoOutlined,
+  PauseCircleOutlineRounded,
+  PlayCircleOutlineRounded,
   PublicRounded,
   TableChartRounded,
   TableRowsRounded,
@@ -60,13 +62,15 @@ import { useTrafficData } from '@/hooks/use-traffic-data'
 import { useVisibility } from '@/hooks/use-visibility'
 import { useAppRefreshers } from '@/providers/app-data-context'
 import { mutate } from '@/services/mutate'
-import { showNotice } from '@/services/notice-service'
+import { noticeAction, showNotice } from '@/services/notice-service'
 import parseTraffic from '@/utils/parse-traffic'
 import {
   applyQuickRule,
+  collectMatchingConnectionIds,
   extractHostTarget,
   extractProcessTarget,
   resolvePrimaryProxyGroup,
+  undoQuickRule,
   type QuickRuleTarget,
 } from '@/utils/quick-rule'
 
@@ -141,6 +145,11 @@ const ConnectionsPage = () => {
   const [connectionsType, setConnectionsType] = useState<'active' | 'closed'>(
     'active',
   )
+  const [pausedSnapshot, setPausedSnapshot] = useState<{
+    activeConnections: IConnectionsItem[]
+    closedConnections: IConnectionsItem[]
+  } | null>(null)
+  const isPaused = pausedSnapshot !== null
 
   const {
     response: { data: connections },
@@ -153,10 +162,23 @@ const ConnectionsPage = () => {
 
   const [isColumnManagerOpen, setIsColumnManagerOpen] = useState(false)
 
+  const togglePause = useCallback(() => {
+    setPausedSnapshot((prev) =>
+      prev
+        ? null
+        : {
+            activeConnections: connections?.activeConnections ?? EMPTY_CONNECTIONS,
+            closedConnections: connections?.closedConnections ?? EMPTY_CONNECTIONS,
+          },
+    )
+  }, [connections])
+
+  const effectiveConnections = pausedSnapshot ?? connections
+
   const selectedConnections =
     connectionsType === 'active'
-      ? (connections?.activeConnections ?? EMPTY_CONNECTIONS)
-      : (connections?.closedConnections ?? EMPTY_CONNECTIONS)
+      ? (effectiveConnections?.activeConnections ?? EMPTY_CONNECTIONS)
+      : (effectiveConnections?.closedConnections ?? EMPTY_CONNECTIONS)
 
   const filterConn = useMemo(() => {
     const orderFunc = orderFunctionMap[curOrderOpt]
@@ -216,16 +238,40 @@ const ConnectionsPage = () => {
       try {
         const policy =
           mode === 'PROXY' ? await resolvePrimaryProxyGroup() : mode
-        const ruleLine = await applyQuickRule({
+        const activeList = connections?.activeConnections ?? EMPTY_CONNECTIONS
+        const matchingIds =
+          connectionsType === 'closed'
+            ? []
+            : collectMatchingConnectionIds(activeList, target)
+        const { ruleLine, rulesUid, previousYaml } = await applyQuickRule({
           target,
           policy,
           closeConnectionId:
             connectionsType === 'closed' ? undefined : connection.id,
+          closeConnectionIds: matchingIds,
         })
         await refreshRules()
-        showNotice.success('connections.components.actions.ruleAdded', {
-          rule: ruleLine,
-        })
+        showNotice.success(
+          'connections.components.actions.ruleAdded',
+          { rule: ruleLine },
+          6000,
+          noticeAction(t('connections.components.actions.undoRule'), async () => {
+            try {
+              const reverted = await undoQuickRule(rulesUid, previousYaml)
+              if (reverted) {
+                await refreshRules()
+                showNotice.info('connections.components.actions.ruleUndone', {
+                  rule: ruleLine,
+                })
+              }
+            } catch (undoErr) {
+              showNotice.error(
+                'connections.components.actions.ruleUndoFailed',
+                undoErr,
+              )
+            }
+          }),
+        )
       } catch (error: any) {
         if (error?.message === 'NO_RULES_PROFILE') {
           showNotice.error('connections.components.actions.noRulesProfile')
@@ -358,14 +404,34 @@ const ConnectionsPage = () => {
           options={[
             {
               value: 'active' as const,
-              label: `${t('connections.components.actions.active')} ${connections?.activeConnections.length ?? 0}`,
+              label: `${t('connections.components.actions.active')} ${effectiveConnections?.activeConnections.length ?? 0}`,
             },
             {
               value: 'closed' as const,
-              label: `${t('connections.components.actions.closed')} ${connections?.closedConnections.length ?? 0}`,
+              label: `${t('connections.components.actions.closed')} ${effectiveConnections?.closedConnections.length ?? 0}`,
             },
           ]}
         />
+        <Tooltip
+          title={
+            isPaused
+              ? t('connections.components.actions.resumeRefresh')
+              : t('connections.components.actions.pauseRefresh')
+          }
+        >
+          <IconButton
+            size="small"
+            color={isPaused ? 'warning' : 'inherit'}
+            onClick={togglePause}
+            sx={{ flex: '0 0 auto' }}
+          >
+            {isPaused ? (
+              <PlayCircleOutlineRounded fontSize="small" />
+            ) : (
+              <PauseCircleOutlineRounded fontSize="small" />
+            )}
+          </IconButton>
+        </Tooltip>
         {!isTableLayout && (
           <BaseStyledSelect
             value={curOrderOpt}

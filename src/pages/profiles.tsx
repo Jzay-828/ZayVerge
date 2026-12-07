@@ -32,6 +32,7 @@ import {
   BaseStyledTextField,
   type DialogRef,
 } from '@/components/base'
+import { NodeImportDialog } from '@/components/profile/node-import-dialog'
 import { ProfileItem } from '@/components/profile/profile-item'
 import { ProfileMore } from '@/components/profile/profile-more'
 import {
@@ -60,6 +61,10 @@ import {
 } from '@/store/app-store-context'
 import { debugLog } from '@/utils/debug'
 import { isValidUrl } from '@/utils/network'
+import {
+  parseProxyLinksInput,
+  type ParsedProxyBatch,
+} from '@/utils/uri-parser/batch'
 
 // 与 src-tauri/src/main.rs 的 worker_limit 上限(8)保持一致，避免前后端更新风暴不对齐
 const PROFILE_UPDATE_WORKER_LIMIT = 8
@@ -91,6 +96,8 @@ const ProfilePage = () => {
     string | null
   >(null)
   const [loading, setLoading] = useState(false)
+  const [nodeImportBatch, setNodeImportBatch] =
+    useState<ParsedProxyBatch | null>(null)
 
   const [batchMode, setBatchMode] = useState(false)
   const [selectedProfiles, setSelectedProfiles] = useState<Set<string>>(
@@ -204,8 +211,32 @@ const ProfilePage = () => {
     return [...new Set([profiles.current ?? ''])].filter(Boolean)
   }
 
+  const currentProfileItem = useMemo(
+    () =>
+      (profiles.items || []).find((i) => i?.uid && i.uid === profiles.current) ??
+      null,
+    [profiles],
+  )
+
+  const tryOpenProxyNodeImport = useCallback((rawInput: string): boolean => {
+    const batch = parseProxyLinksInput(rawInput)
+    if (!batch.isProxyInput) return false
+    if (batch.proxies.length === 0) {
+      showNotice.error(
+        'profiles.modals.nodeImport.parseFailed',
+        batch.errors[0] || '',
+      )
+      return true
+    }
+    setNodeImportBatch(batch)
+    return true
+  }, [])
+
   const onImport = async () => {
     if (!url) return
+    if (tryOpenProxyNodeImport(url)) {
+      return
+    }
     if (!isValidUrl(url)) {
       showNotice.error('profiles.page.feedback.errors.invalidUrl')
       return
@@ -589,7 +620,11 @@ const ProfilePage = () => {
 
   const onCopyLink = async () => {
     const text = await readText()
-    if (text) setUrl(text)
+    if (!text) return
+    if (/[\r\n]/.test(text.trim()) && tryOpenProxyNodeImport(text)) {
+      return
+    }
+    setUrl(text.trim())
   }
 
   const toggleBatchMode = () => {
@@ -820,6 +855,14 @@ const ProfilePage = () => {
           value={url}
           variant="outlined"
           onChange={(e) => setUrl(e.target.value)}
+          onPaste={(event) => {
+            const pasted = event.clipboardData?.getData('text')
+            if (pasted && /[\r\n]/.test(pasted.trim())) {
+              if (tryOpenProxyNodeImport(pasted)) {
+                event.preventDefault()
+              }
+            }
+          }}
           onKeyDown={(event) => {
             if (event.key !== 'Enter' || event.nativeEvent.isComposing) {
               return
@@ -916,6 +959,11 @@ const ProfilePage = () => {
                 completedUpdateRevision={
                   completedUpdateRevisions.get(item.uid!) ?? 0
                 }
+                scriptLogInfo={
+                  item.option?.script
+                    ? chainLogs[item.option.script]
+                    : undefined
+                }
                 mutateProfiles={mutateProfiles}
                 onSelect={(f) => onSelect(item.uid!, f)}
                 onEdit={() => viewerRef.current?.edit(item)}
@@ -980,6 +1028,19 @@ const ProfilePage = () => {
         }}
       />
       <ConfigViewer ref={configRef} />
+      <NodeImportDialog
+        open={nodeImportBatch !== null}
+        batch={nodeImportBatch}
+        currentProfile={currentProfileItem}
+        onClose={() => setNodeImportBatch(null)}
+        onImported={async (importMode) => {
+          setUrl('')
+          await mutateProfiles()
+          if (importMode === 'standalone') {
+            await onEnhance(false)
+          }
+        }}
+      />
     </BasePage>
   )
 }

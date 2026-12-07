@@ -100,6 +100,7 @@ pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
             cmd::check_media_unlock,
             cmd::check_media_unlock_item,
             cmd::check_network_diagnostics,
+            cmd::check_node_ai_unlock,
             cmd::test_proxy_bandwidth,
         ])
         .error_handling(tauri_specta::ErrorHandlingMode::Throw)

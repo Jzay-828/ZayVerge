@@ -17,6 +17,7 @@ const COLOR = [
 
 interface Props {
   value: Rule & { lineNo: number }
+  highlighted?: boolean
 }
 
 const parseColor = (text: string) => {
@@ -31,10 +32,19 @@ const parseColor = (text: string) => {
 }
 
 const RuleItem = (props: Props) => {
-  const { value } = props
+  const { value, highlighted = false } = props
 
   return (
-    <Item sx={{ borderBottom: '1px solid var(--divider-color)' }}>
+    <Item
+      sx={{
+        borderBottom: '1px solid var(--divider-color)',
+        ...(highlighted && {
+          bgcolor: 'var(--cv-accent-tint)',
+          borderLeft: '3px solid var(--cv-accent)',
+          pl: '13px',
+        }),
+      }}
+    >
       <Typography
         color="text.secondary"
         variant="body2"

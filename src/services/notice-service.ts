@@ -11,6 +11,32 @@ interface NoticeTranslationDescriptor {
   params?: Record<string, unknown>
 }
 
+export interface NoticeAction {
+  label: string
+  onClick: () => void | Promise<void>
+}
+
+interface NoticeActionExtra {
+  readonly __noticeAction: NoticeAction
+}
+
+export function noticeAction(
+  label: string,
+  onClick: () => void | Promise<void>,
+): NoticeActionExtra {
+  return { __noticeAction: { label, onClick } }
+}
+
+function isNoticeActionExtra(value: unknown): value is NoticeActionExtra {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    '__noticeAction' in value &&
+    typeof (value as NoticeActionExtra).__noticeAction?.label === 'string' &&
+    typeof (value as NoticeActionExtra).__noticeAction?.onClick === 'function'
+  )
+}
+
 interface NoticeItem {
   readonly id: number
   readonly type: NoticeType
@@ -19,6 +45,7 @@ interface NoticeItem {
   readonly i18n?: NoticeTranslationDescriptor
   readonly code?: string
   readonly operation?: FailedOperation
+  readonly action?: NoticeAction
   timerId?: ReturnType<typeof setTimeout>
 }
 
@@ -109,16 +136,23 @@ interface ParsedNoticeExtras {
   raw?: unknown
   duration?: number
   nestedCode?: string
+  action?: NoticeAction
 }
 
 function parseNoticeExtras(extras: NoticeExtra[]): ParsedNoticeExtras {
   let params: Record<string, unknown> | undefined
   let raw: unknown
   let duration: number | undefined
+  let action: NoticeAction | undefined
 
   // Prioritize objects as translation params, then as raw payloads, while the first number wins as duration.
   for (const extra of extras) {
     if (extra === undefined) continue
+
+    if (isNoticeActionExtra(extra)) {
+      action = extra.__noticeAction
+      continue
+    }
 
     if (typeof extra === 'number' && duration === undefined) {
       duration = extra
@@ -164,6 +198,7 @@ function parseNoticeExtras(extras: NoticeExtra[]): ParsedNoticeExtras {
     raw,
     duration,
     nestedCode: nestedFailureCode(params),
+    action,
   }
 }
 
@@ -201,6 +236,7 @@ function buildNotice(
     i18n?: NoticeTranslationDescriptor
     code?: string
     operation?: FailedOperation
+    action?: NoticeAction
   },
   timerId?: ReturnType<typeof setTimeout>,
 ): NoticeItem {
@@ -453,7 +489,7 @@ const baseShowNotice = (
   ...extras: NoticeExtra[]
 ): number => {
   const id = nextId++
-  const { params, raw, duration, nestedCode } = parseNoticeExtras(extras)
+  const { params, raw, duration, nestedCode, action } = parseNoticeExtras(extras)
   // Accept codes from raw, direct, or interpolated failures.
   const code = failureCode(raw) ?? failureCode(message) ?? nestedCode
   const operation = failureOperation(raw) ?? failureOperation(message)
@@ -471,7 +507,7 @@ const baseShowNotice = (
     id,
     type,
     effectiveDuration,
-    { ...normalizedMessage, code, operation },
+    { ...normalizedMessage, code, operation, action },
     timerId,
   )
 

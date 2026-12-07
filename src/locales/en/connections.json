@@ -34,7 +34,12 @@
       "appProxy": "Proxy this app",
       "ruleAdded": "Rule applied: {{rule}}",
       "ruleAddFailed": "Failed to add routing rule",
-      "noRulesProfile": "Active profile has no extension rules file"
+      "noRulesProfile": "Active profile has no extension rules file",
+      "undoRule": "Undo",
+      "ruleUndone": "Reverted rule: {{rule}}",
+      "ruleUndoFailed": "Failed to revert rule",
+      "pauseRefresh": "Pause live refresh",
+      "resumeRefresh": "Resume live refresh"
     },
     "columnManager": {
       "title": "Columns",
