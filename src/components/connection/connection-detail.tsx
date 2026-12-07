@@ -49,7 +49,6 @@ export function ConnectionDetail({ ref }: { ref?: Ref<ConnectionDetailRef> }) {
 
   useImperativeHandle(ref, () => ({
     open: (detail: IConnectionsItem, closed: boolean) => {
-      if (open) return
       setOpen(true)
       setDetail(detail)
       setClosed(closed)
@@ -115,11 +114,11 @@ const InnerConnectionDetail = ({ data, closed, onClose }: InnerProps) => {
     },
     {
       label: t('connections.components.fields.dlSpeed'),
-      value: parseTraffic(data.curDownload ?? -1).join(' ') + '/s',
+      value: parseTraffic(data.curDownload ?? 0).join(' ') + '/s',
     },
     {
       label: t('connections.components.fields.ulSpeed'),
-      value: parseTraffic(data.curUpload ?? -1).join(' ') + '/s',
+      value: parseTraffic(data.curUpload ?? 0).join(' ') + '/s',
     },
     {
       label: t('connections.components.fields.chains'),

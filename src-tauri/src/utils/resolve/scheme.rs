@@ -40,7 +40,7 @@ pub(super) async fn resolve_scheme(param: &str) -> Result<()> {
 }
 
 fn extract_subscription_info(link_parsed: &Url) -> Option<(std::string::String, Option<String>)> {
-    if !matches!(link_parsed.scheme(), "clash" | "clash-verge") {
+    if !matches!(link_parsed.scheme(), "clash" | "clash-verge" | "zayverge") {
         return None;
     }
 
@@ -53,10 +53,28 @@ fn extract_subscription_info(link_parsed: &Url) -> Option<(std::string::String, 
 }
 
 fn extract_subscription_url(link_parsed: &Url) -> Option<std::string::String> {
+    if let Some((_, value)) = link_parsed.query_pairs().find(|(key, _)| key == "url") {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            let decoded = decode_subscription_url(trimmed);
+            if Url::parse(&decoded).is_ok() {
+                return Some(decoded);
+            }
+        }
+    }
+
     let query = link_parsed.query()?;
-    let prefix = "url=";
-    let pos = query.find(prefix)?;
-    let raw_url = query[pos + prefix.len()..].trim();
+    let rest = query
+        .strip_prefix("url=")
+        .or_else(|| query.split_once("&url=").map(|(_, tail)| tail))?;
+    let raw_url = rest
+        .split_once("&name=")
+        .map(|(head, _)| head)
+        .unwrap_or(rest)
+        .trim();
+    if raw_url.is_empty() {
+        return None;
+    }
     Some(decode_subscription_url(raw_url))
 }
 

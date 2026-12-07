@@ -121,13 +121,14 @@ async fn bind_primary_listener(preferred: Option<u16>) -> Result<tokio::net::Tcp
 }
 
 async fn notify_existing_instance(record: &InstanceRecord) -> bool {
-    let client = match ClientBuilder::new().timeout(Duration::from_millis(500)).build() {
+    let client = match ClientBuilder::new().no_proxy().timeout(Duration::from_millis(500)).build() {
         Ok(client) => client,
         Err(_) => return false,
     };
     #[cfg(not(target_os = "macos"))]
     let request = if let Some(arg) = std::env::args().nth(1).as_deref() {
-        if arg.starts_with("clash:") {
+        let lower = arg.to_ascii_lowercase();
+        if lower.starts_with("clash:") || lower.starts_with("clash-verge:") || lower.starts_with("zayverge:") {
             client
                 .get(format!("http://127.0.0.1:{}/commands/scheme", record.port))
                 .query(&[("param", arg)])

@@ -46,6 +46,8 @@ const appendLogs = (
   return base.slice(dropFromBase).concat(incoming)
 }
 
+const EMPTY_LOGS: ILogItem[] = []
+
 export const useLogData = () => {
   const [clashLog] = useClashLog()
   const enableLog = clashLog.enable
@@ -56,7 +58,7 @@ export const useLogData = () => {
   const { response, refresh, setData } = useMihomoWsSubscription<ILogItem[]>({
     storageKey: 'mihomo_logs_date',
     buildSubscriptKey: (date) => (enableLog ? `getClashLog-${date}` : null),
-    fallbackData: [],
+    fallbackData: EMPTY_LOGS,
     connect: () => MihomoWebSocket.connect_logs(logLevel),
     setupHandlers: ({ next, scheduleReconnect, isMounted }) => {
       let flushTimer: ReturnType<typeof setTimeout> | null = null
@@ -91,10 +93,7 @@ export const useLogData = () => {
 
           try {
             const parsed = JSON.parse(data) as ILogItem
-            if (
-              allowedTypes.length > 0 &&
-              !allowedTypes.includes(parsed.type)
-            ) {
+            if (!allowedTypes.includes(parsed.type)) {
               return
             }
             if (flushTimeStr === null) {

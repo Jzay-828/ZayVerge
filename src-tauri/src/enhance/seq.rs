@@ -3,6 +3,7 @@ use serde_yaml_ng::{Mapping, Sequence, Value};
 use std::collections::HashSet;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SeqMap {
     pub prepend: Sequence,
     pub append: Sequence,

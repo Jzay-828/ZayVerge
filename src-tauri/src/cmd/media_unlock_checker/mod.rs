@@ -5,7 +5,9 @@ use serde_json::Value;
 use std::time::{Duration, Instant};
 use tauri::{command, ipc::Channel};
 
-const UNSUPPORTED_AI_REGIONS: &[&str] = &["CN", "HK", "MO", "RU", "BY", "KP", "IR", "SY", "CU"];
+const UNSUPPORTED_AI_REGIONS: &[&str] = &["CN", "HK", "MO", "RU", "BY", "KP", "IR", "SY", "CU", "AF"];
+const UNSUPPORTED_GEMINI_CODES_3: &[&str] = &["CHN", "HKG", "MAC", "RUS", "BLR", "PRK", "IRN", "SYR", "CUB", "AFG"];
+const GEMINI_REGION_MARKER: &str = ",2,1,200,\"";
 
 #[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct AiServiceCheck {
@@ -47,11 +49,10 @@ async fn create_client() -> Result<Client, String> {
     Client::builder()
         .use_rustls_tls()
         .http1_only()
-        .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
-        .danger_accept_invalid_certs(true)
-        .danger_accept_invalid_hostnames(true)
+        .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .connect_timeout(Duration::from_secs(6))
+        .timeout(Duration::from_secs(12))
         .tcp_keepalive(Duration::from_secs(60))
-        .cookie_store(true)
         .proxy(proxy)
         .build()
         .map_err(|error| format!("创建HTTP客户端失败: {error}"))
@@ -86,7 +87,10 @@ fn parse_cf_trace_loc(body: &str) -> Option<String> {
 }
 
 fn is_unsupported_ai_region(code: Option<&str>) -> bool {
-    code.is_some_and(|c| UNSUPPORTED_AI_REGIONS.contains(&c.to_uppercase().as_str()))
+    code.is_some_and(|c| {
+        let up = c.to_uppercase();
+        UNSUPPORTED_AI_REGIONS.contains(&up.as_str()) || UNSUPPORTED_GEMINI_CODES_3.contains(&up.as_str())
+    })
 }
 
 struct ExitIpSnapshot {
@@ -122,24 +126,21 @@ async fn probe_exit_ip(client: &Client) -> ExitIpSnapshot {
         };
     }
 
-    if let Ok(resp) = client
-        .get("http://ip-api.com/json/?fields=status,country,countryCode,city,isp,as,query")
-        .send()
-        .await
+    if let Ok(resp) = client.get("https://api.ip.sb/geoip").send().await
         && let Ok(json) = resp.json::<Value>().await
-        && json.get("status").and_then(Value::as_str) == Some("success")
+        && json.get("ip").and_then(Value::as_str).is_some()
     {
         return ExitIpSnapshot {
-            ip: json.get("query").and_then(Value::as_str).map(ToOwned::to_owned),
+            ip: json.get("ip").and_then(Value::as_str).map(ToOwned::to_owned),
             country: json.get("country").and_then(Value::as_str).map(ToOwned::to_owned),
-            country_code: json.get("countryCode").and_then(Value::as_str).map(ToOwned::to_owned),
+            country_code: json.get("country_code").and_then(Value::as_str).map(ToOwned::to_owned),
             city: json.get("city").and_then(Value::as_str).map(ToOwned::to_owned),
-            isp: json.get("isp").and_then(Value::as_str).map(ToOwned::to_owned),
-            asn: json
-                .get("as")
+            isp: json
+                .get("isp")
                 .and_then(Value::as_str)
-                .and_then(|s| s.split_whitespace().next())
+                .or_else(|| json.get("organization").and_then(Value::as_str))
                 .map(ToOwned::to_owned),
+            asn: json.get("asn").and_then(Value::as_u64).map(|n| format!("AS{n}")),
         };
     }
 
@@ -168,11 +169,22 @@ async fn probe_direct_ipv6() -> Option<String> {
     if ip.contains(':') { Some(ip) } else { None }
 }
 
+async fn probe_proxy_ipv6(client: &Client) -> Option<String> {
+    let resp = tokio::time::timeout(
+        Duration::from_secs(3),
+        client.get("https://api6.ipify.org?format=json").send(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let json = resp.json::<Value>().await.ok()?;
+    let ip = json.get("ip").and_then(Value::as_str)?.trim().to_owned();
+    if ip.contains(':') { Some(ip) } else { None }
+}
+
 async fn check_claude(client: &Client) -> AiServiceCheck {
     let now = Local::now().format("%H:%M:%S").to_string();
-    let started = Instant::now();
     let trace_res = client.get("https://claude.ai/cdn-cgi/trace").send().await;
-    let latency = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
 
     let region = match trace_res {
         Ok(resp) => resp.text().await.ok().and_then(|body| parse_cf_trace_loc(&body)),
@@ -184,31 +196,29 @@ async fn check_claude(client: &Client) -> AiServiceCheck {
             name: "Claude".into(),
             status: "Blocked".into(),
             region,
-            latency_ms: Some(latency),
+            latency_ms: None,
             detail: "RegionNotSupported".into(),
             check_time: now,
         };
     }
 
+    let api_started = Instant::now();
     match client.get("https://api.anthropic.com/v1/messages").send().await {
         Ok(resp) => {
+            let latency = api_started.elapsed().as_millis().min(u32::MAX as u128) as u32;
             let code = resp.status().as_u16();
             if matches!(code, 200 | 400 | 401 | 405) {
+                let has_region = region.is_some();
                 AiServiceCheck {
                     name: "Claude".into(),
-                    status: "Available".into(),
+                    status: if has_region { "Available" } else { "Risky" }.into(),
                     region,
                     latency_ms: Some(latency),
-                    detail: format!("HTTP {code}"),
-                    check_time: now,
-                }
-            } else if code == 403 {
-                AiServiceCheck {
-                    name: "Claude".into(),
-                    status: "Risky".into(),
-                    region,
-                    latency_ms: Some(latency),
-                    detail: "HTTP 403".into(),
+                    detail: if has_region {
+                        format!("HTTP {code}")
+                    } else {
+                        format!("TraceFailed / HTTP {code}")
+                    },
                     check_time: now,
                 }
             } else {
@@ -235,9 +245,7 @@ async fn check_claude(client: &Client) -> AiServiceCheck {
 
 async fn check_openai(client: &Client) -> AiServiceCheck {
     let now = Local::now().format("%H:%M:%S").to_string();
-    let started = Instant::now();
     let trace_res = client.get("https://chatgpt.com/cdn-cgi/trace").send().await;
-    let latency = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
 
     let region = match trace_res {
         Ok(resp) => resp.text().await.ok().and_then(|body| parse_cf_trace_loc(&body)),
@@ -249,14 +257,16 @@ async fn check_openai(client: &Client) -> AiServiceCheck {
             name: "OpenAI / Codex".into(),
             status: "Blocked".into(),
             region,
-            latency_ms: Some(latency),
+            latency_ms: None,
             detail: "RegionNotSupported".into(),
             check_time: now,
         };
     }
 
+    let api_started = Instant::now();
     match client.get("https://api.openai.com/v1/models").send().await {
         Ok(resp) => {
+            let latency = api_started.elapsed().as_millis().min(u32::MAX as u128) as u32;
             let code = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
             if body.contains("unsupported_country_region_territory") {
@@ -299,7 +309,7 @@ async fn check_openai(client: &Client) -> AiServiceCheck {
     }
 }
 
-async fn check_gemini(client: &Client, fallback_region: Option<String>) -> AiServiceCheck {
+async fn check_gemini(client: &Client) -> AiServiceCheck {
     let now = Local::now().format("%H:%M:%S").to_string();
     let started = Instant::now();
     match client.get("https://gemini.google.com/").send().await {
@@ -308,7 +318,16 @@ async fn check_gemini(client: &Client, fallback_region: Option<String>) -> AiSer
             let code = resp.status().as_u16();
             let final_url = resp.url().as_str().to_lowercase();
             let body = resp.text().await.unwrap_or_default();
-            let blocked_region = is_unsupported_ai_region(fallback_region.as_deref())
+
+            // Extract Google's own region marker directly from Gemini's routed response
+            // so split-routing rules (e.g. default HK + US for Gemini) are never misjudged.
+            let detected_region = body
+                .split_once(GEMINI_REGION_MARKER)
+                .and_then(|(_, rest)| rest.get(..3))
+                .filter(|r| r.bytes().all(|b| b.is_ascii_uppercase()))
+                .map(ToOwned::to_owned);
+
+            let blocked_region = is_unsupported_ai_region(detected_region.as_deref())
                 || final_url.contains("unavailable")
                 || body.contains("isn't currently supported in your country")
                 || body.contains("not available in your country");
@@ -317,7 +336,7 @@ async fn check_gemini(client: &Client, fallback_region: Option<String>) -> AiSer
                 AiServiceCheck {
                     name: "Google Gemini".into(),
                     status: "Blocked".into(),
-                    region: fallback_region,
+                    region: detected_region,
                     latency_ms: Some(latency),
                     detail: "RegionNotSupported".into(),
                     check_time: now,
@@ -326,7 +345,7 @@ async fn check_gemini(client: &Client, fallback_region: Option<String>) -> AiSer
                 AiServiceCheck {
                     name: "Google Gemini".into(),
                     status: "Available".into(),
-                    region: fallback_region,
+                    region: detected_region,
                     latency_ms: Some(latency),
                     detail: format!("HTTP {code}"),
                     check_time: now,
@@ -335,7 +354,7 @@ async fn check_gemini(client: &Client, fallback_region: Option<String>) -> AiSer
                 AiServiceCheck {
                     name: "Google Gemini".into(),
                     status: "Risky".into(),
-                    region: fallback_region,
+                    region: detected_region,
                     latency_ms: Some(latency),
                     detail: format!("HTTP {code}"),
                     check_time: now,
@@ -345,7 +364,7 @@ async fn check_gemini(client: &Client, fallback_region: Option<String>) -> AiSer
         Err(_) => AiServiceCheck {
             name: "Google Gemini".into(),
             status: "Failed".into(),
-            region: fallback_region,
+            region: None,
             latency_ms: None,
             detail: "NetworkError".into(),
             check_time: now,
@@ -353,27 +372,36 @@ async fn check_gemini(client: &Client, fallback_region: Option<String>) -> AiSer
     }
 }
 
-async fn check_github(client: &Client, fallback_region: Option<String>) -> AiServiceCheck {
+async fn check_github(client: &Client) -> AiServiceCheck {
     let now = Local::now().format("%H:%M:%S").to_string();
     let started = Instant::now();
     match client.get("https://api.github.com/zen").send().await {
         Ok(resp) => {
             let latency = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
             let code = resp.status().as_u16();
-            if matches!(code, 200 | 403) {
+            let rate_limited = resp
+                .headers()
+                .get("x-ratelimit-remaining")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.trim() == "0");
+            if code == 200 || (code == 403 && rate_limited) {
                 AiServiceCheck {
                     name: "GitHub / Copilot".into(),
                     status: "Available".into(),
-                    region: fallback_region,
+                    region: None,
                     latency_ms: Some(latency),
-                    detail: format!("HTTP {code}"),
+                    detail: if rate_limited {
+                        "RateLimited (Reachable)".into()
+                    } else {
+                        format!("HTTP {code}")
+                    },
                     check_time: now,
                 }
             } else {
                 AiServiceCheck {
                     name: "GitHub / Copilot".into(),
                     status: "Risky".into(),
-                    region: fallback_region,
+                    region: None,
                     latency_ms: Some(latency),
                     detail: format!("HTTP {code}"),
                     check_time: now,
@@ -383,7 +411,7 @@ async fn check_github(client: &Client, fallback_region: Option<String>) -> AiSer
         Err(_) => AiServiceCheck {
             name: "GitHub / Copilot".into(),
             status: "Failed".into(),
-            region: fallback_region,
+            region: None,
             latency_ms: None,
             detail: "NetworkError".into(),
             check_time: now,
@@ -398,10 +426,16 @@ pub async fn check_network_diagnostics() -> Result<NetworkDiagnostics, String> {
 
     let clash = crate::config::Config::clash().await;
     let clash_data = clash.data_arc();
-    let ipv6_enabled_in_clash = clash_data.0.get("ipv6").and_then(|v| v.as_bool()).unwrap_or(false);
 
     let runtime = crate::config::Config::runtime().await;
     let runtime_cfg = runtime.latest_arc();
+    let ipv6_enabled_in_clash = runtime_cfg
+        .config
+        .as_ref()
+        .and_then(|m| m.get("ipv6"))
+        .and_then(|v| v.as_bool())
+        .or_else(|| clash_data.0.get("ipv6").and_then(|v| v.as_bool()))
+        .unwrap_or(false);
     let tun_enabled = runtime_cfg
         .config
         .as_ref()
@@ -419,19 +453,24 @@ pub async fn check_network_diagnostics() -> Result<NetworkDiagnostics, String> {
         .and_then(|v| v.as_str())
         .map(ToOwned::to_owned);
 
-    let (exit_ip, direct_ipv6, claude, openai) = tokio::join!(
+    let (exit_ip, direct_ipv6, proxy_ipv6, claude, openai, gemini, github) = tokio::join!(
         probe_exit_ip(&client),
         probe_direct_ipv6(),
+        probe_proxy_ipv6(&client),
         check_claude(&client),
         check_openai(&client),
+        check_gemini(&client),
+        check_github(&client),
     );
 
-    let (gemini, github) = tokio::join!(
-        check_gemini(&client, exit_ip.country_code.clone()),
-        check_github(&client, exit_ip.country_code.clone()),
-    );
-
-    let ipv6_direct_exposed = direct_ipv6.is_some();
+    // When TUN is enabled and Clash IPv6 is enabled, `.no_proxy()` still goes through TUN.
+    // Only treat IPv6 as a direct leak when the direct probe returned an IPv6 that does NOT
+    // match the proxied IPv6 exit (or when Clash IPv6 is disabled in TUN yet direct IPv6 escapes).
+    let ipv6_direct_exposed = match (&direct_ipv6, &proxy_ipv6) {
+        (Some(direct), Some(proxied)) if tun_enabled && direct == proxied => false,
+        (Some(_), _) => true,
+        (None, _) => false,
+    };
 
     Ok(NetworkDiagnostics {
         exit_ip: exit_ip.ip,
@@ -442,7 +481,7 @@ pub async fn check_network_diagnostics() -> Result<NetworkDiagnostics, String> {
         asn: exit_ip.asn,
         ipv6_enabled_in_clash,
         ipv6_direct_exposed,
-        direct_ipv6,
+        direct_ipv6: if ipv6_direct_exposed { direct_ipv6 } else { None },
         tun_enabled,
         dns_enhanced_mode,
         ai_checks: vec![claude, openai, gemini, github],

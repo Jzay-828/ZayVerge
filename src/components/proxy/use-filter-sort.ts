@@ -51,10 +51,10 @@ function filterProxies(
       if (delay < 0) return false
       if (symbol === '=' && symbol2 === 'error') return delay >= 1e5
       if (symbol === '=' && symbol2 === 'timeout')
-        return delay < 1e5 && delay >= 3000
+        return delay === 0 || (delay < 1e5 && delay >= 3000)
       if (symbol === '=') return delay == value
-      if (symbol === '<') return delay <= value
-      if (symbol === '>') return delay >= value
+      if (symbol === '<') return delay > 0 && delay <= value
+      if (symbol === '>') return delay > 0 && delay >= value
       return false
     })
   }

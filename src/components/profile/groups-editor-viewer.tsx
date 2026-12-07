@@ -478,8 +478,9 @@ export const GroupsEditorViewer = (props: Props) => {
         errorNotice: false,
       })
       if (!(result.ok && result.value === true)) {
-        await fetchContent()
-        onClose()
+        if (!result.ok && 'error' in result && result.error) {
+          showNotice.error(result.error)
+        }
         return
       }
       showNotice.success('shared.feedback.notifications.saved')

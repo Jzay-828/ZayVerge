@@ -79,7 +79,7 @@ function cloneSource(source: HTMLElement): { root: HTMLElement; pairs: Pair[] } 
       original,
       copy,
       css: original.style.cssText,
-      cls: original.className.toString(),
+      cls: original.getAttribute('class') ?? '',
     })
   }
 
@@ -272,14 +272,14 @@ export function mirrorBackdrop(
     for (let i = 0; i < copy.pairs.length; i++) {
       const pair = copy.pairs[i]
       const css = pair.original.style.cssText
-      const cls = pair.original.className.toString()
+      const cls = pair.original.getAttribute('class') ?? ''
       if (css !== pair.css) {
         pair.css = css
         syncStyle(pair.original, pair.copy, pair.copy === copy.root)
       }
       if (cls !== pair.cls) {
         pair.cls = cls
-        pair.copy.className = cls
+        pair.copy.setAttribute('class', cls)
       }
     }
     const flags = stateOf(source)

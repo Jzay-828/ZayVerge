@@ -64,6 +64,7 @@ pub async fn get_runtime_proxy_chain_config(
     if let Some(serde_yaml_ng::Value::Sequence(proxies)) = config.get("proxies") {
         let mut proxy_name = Some(Some(proxy_chain_exit_node.as_str()));
         let mut proxies_chain = Vec::new();
+        let mut visited = std::collections::HashSet::new();
 
         while let Some(proxy) = proxies.iter().find(|proxy| {
             if let serde_yaml_ng::Value::Mapping(proxy_map) = proxy {
@@ -72,13 +73,20 @@ pub async fn get_runtime_proxy_chain_config(
                 false
             }
         }) {
+            if let Some(Some(name)) = proxy_name
+                && !visited.insert(name)
+            {
+                break;
+            }
             proxies_chain.push(proxy);
             proxy_name = proxy.get("dialer-proxy").map(|x| x.as_str());
         }
 
-        if let Some(entry_proxy) = proxies
-            .iter()
-            .find(|proxy| proxy.get("name").map(|x| x.as_str()) == proxy_name)
+        if let Some(Some(name)) = proxy_name
+            && !visited.contains(name)
+            && let Some(entry_proxy) = proxies
+                .iter()
+                .find(|proxy| proxy.get("name").map(|x| x.as_str()) == proxy_name)
             && !proxies_chain.is_empty()
         {
             proxies_chain.push(entry_proxy);

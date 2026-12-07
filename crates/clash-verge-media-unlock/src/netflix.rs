@@ -87,7 +87,9 @@ async fn check_region(client: &Client) -> UnlockItem {
         .headers()
         .get("location")
         .and_then(|v| v.to_str().ok())
+        .or_else(|| Some(response.url().as_str()))
         .and_then(|location| location.split('/').nth(3))
+        .filter(|segment| *segment != "title")
         .and_then(|region| region.split('-').next())
         .filter(|region| !region.is_empty())
         .unwrap_or("us");

@@ -4,6 +4,7 @@ import type { Ref } from 'react'
 import {
   lazy,
   Suspense,
+  useCallback,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -12,7 +13,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { Options as ReactMarkdownOptions } from 'react-markdown'
 
-import type { Update } from '@tauri-apps/plugin-updater'
+import type { UpdateInfo } from '@/services/update'
 import { BaseDialog, DialogRef } from '@/components/base'
 import { useUpdate } from '@/hooks/use-update'
 import type { DownloadEvent } from '@/services/bindings'
@@ -66,7 +67,7 @@ const GITHUB_ALERT_CLASS_PATTERN =
   /markdown-alert-(note|tip|important|warning|caution)/
 const UPDATE_MARKDOWN_ID_PREFIX = 'update-markdown-'
 
-const shouldShowReleaseNotes = (language: string) => language === 'zh'
+const shouldShowReleaseNotes = (_language: string) => true
 
 const LazyReactMarkdown = lazy(async () => {
   const [
@@ -175,14 +176,14 @@ const remarkGitHubAlerts = (labels: Record<GitHubAlertType, string>) => {
 }
 
 export interface UpdateDialogRef extends DialogRef {
-  open: (overrideInfo?: Update | null) => void
+  open: (overrideInfo?: UpdateInfo | null) => void
 }
 
 export function UpdateViewer({ ref }: { ref?: Ref<UpdateDialogRef> }) {
   const { t, i18n } = useTranslation()
 
   const [open, setOpen] = useState(false)
-  const [overrideInfo, setOverrideInfo] = useState<Update | null>(null)
+  const [overrideInfo, setOverrideInfo] = useState<UpdateInfo | null>(null)
   const updateState = useUpdateState()
   const setUpdateState = useSetUpdateState()
 
@@ -192,25 +193,44 @@ export function UpdateViewer({ ref }: { ref?: Ref<UpdateDialogRef> }) {
   const [downloaded, setDownloaded] = useState(0)
   const [total, setTotal] = useState(0)
   const [speedBps, setSpeedBps] = useState(0)
+  const [installing, setInstalling] = useState(false)
   const downloadedRef = useRef(0)
   const totalRef = useRef(0)
   const startTimeRef = useRef(0)
+  const lastUiSyncRef = useRef(0)
 
-  const openUrlWithNotice = (url: string) => {
+  const openUrlWithNotice = useCallback((url: string) => {
     void openExternalUrl(url).catch(showNotice.error)
-  }
+  }, [])
 
   const progress = useMemo(() => {
     if (total <= 0) return 0
     return Math.min((downloaded / total) * 100, 100)
   }, [downloaded, total])
 
+  const closeDialog = useCallback(
+    (cancelActive: boolean) => {
+      if (cancelActive && updateState) {
+        void mutate(() => cancelUpdateDownload(), {
+          id: 'cancel-update-download',
+          errorNotice: false,
+        }).catch(showNotice.error)
+      }
+      setOpen(false)
+      setOverrideInfo(null)
+    },
+    [updateState],
+  )
+
   useImperativeHandle(ref, () => ({
-    open: (info?: Update | null) => {
-      if (info) setOverrideInfo(info)
+    open: (info?: UpdateInfo | null) => {
+      setOverrideInfo(info ?? null)
       setOpen(true)
     },
-    close: () => setOpen(false),
+    close: () => {
+      setOpen(false)
+      setOverrideInfo(null)
+    },
   }))
 
   const githubAlertLabels = useMemo(
@@ -223,9 +243,86 @@ export function UpdateViewer({ ref }: { ref?: Ref<UpdateDialogRef> }) {
       ) as Record<GitHubAlertType, string>,
     [t],
   )
-  const remarkGitHubAlertsPlugin = useMemo(
-    () => () => remarkGitHubAlerts(githubAlertLabels),
+  const remarkPlugins = useMemo(
+    () => [() => remarkGitHubAlerts(githubAlertLabels)],
     [githubAlertLabels],
+  )
+  const markdownComponents = useMemo(
+    () => ({
+      a: ({ href, children, ...props }: any) => {
+        const isFragment = href?.startsWith('#') ?? false
+        const renderedHref = isFragment
+          ? `#${UPDATE_MARKDOWN_ID_PREFIX}${href?.slice(1)}`
+          : href
+            ? '#'
+            : undefined
+
+        return (
+          <a
+            {...props}
+            href={renderedHref}
+            target={undefined}
+            rel={undefined}
+            onClick={(event) => {
+              if (isFragment) return
+              event.preventDefault()
+              if (!href) return
+              openUrlWithNotice(href)
+            }}
+            onAuxClick={(event) => {
+              if (isFragment) return
+              event.preventDefault()
+              if (event.button === 1 && href) {
+                openUrlWithNotice(href)
+              }
+            }}
+          >
+            {children}
+          </a>
+        )
+      },
+      blockquote: ({ className, children }: any) => {
+        const alertType = getAlertTypeFromClassName(className)
+
+        if (!alertType) {
+          return <blockquote className={className}>{children}</blockquote>
+        }
+
+        return (
+          <Box
+            component="blockquote"
+            className={className}
+            sx={(theme) => {
+              const color = GITHUB_ALERTS[alertType].color
+              return {
+                m: '12px 0 18px',
+                px: 2,
+                py: 1,
+                borderLeft: `4px solid ${color}`,
+                borderRadius: 'var(--cv-r-md)',
+                bgcolor: alpha(
+                  color,
+                  theme.palette.mode === 'dark' ? 0.16 : 0.08,
+                ),
+                '& p': {
+                  my: 0.75,
+                },
+                '& .markdown-alert-title': {
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 0.75,
+                  fontWeight: 700,
+                  lineHeight: 1.4,
+                },
+              }
+            }}
+          >
+            {children}
+          </Box>
+        )
+      },
+    }),
+    [openUrlWithNotice],
   )
 
   const activeLanguage = i18n.resolvedLanguage ?? i18n.language
@@ -254,38 +351,50 @@ export function UpdateViewer({ ref }: { ref?: Ref<UpdateDialogRef> }) {
     }
     if (updateState) return
     setUpdateState(true)
+    setInstalling(false)
     setDownloaded(0)
     setTotal(0)
     setSpeedBps(0)
     downloadedRef.current = 0
     totalRef.current = 0
     startTimeRef.current = Date.now()
+    lastUiSyncRef.current = 0
 
     const onDownloadEvent = (event: DownloadEvent) => {
       if (event.event === 'Started') {
         const contentLength = event.data.contentLength ?? 0
         totalRef.current = contentLength
+        downloadedRef.current = 0
+        startTimeRef.current = Date.now()
+        lastUiSyncRef.current = Date.now()
+        setInstalling(false)
         setTotal(contentLength)
         setDownloaded(0)
         setSpeedBps(0)
-        downloadedRef.current = 0
-        startTimeRef.current = Date.now()
         return
       }
 
       if (event.event === 'Progress') {
-        setDownloaded((prev) => {
-          const next = prev + event.data.chunkLength
-          downloadedRef.current = next
-          const elapsedSec = Math.max((Date.now() - startTimeRef.current) / 1000, 0.2)
+        const next = downloadedRef.current + event.data.chunkLength
+        downloadedRef.current = next
+        const now = Date.now()
+        if (now - lastUiSyncRef.current >= 100) {
+          lastUiSyncRef.current = now
+          const elapsedSec = Math.max((now - startTimeRef.current) / 1000, 0.2)
+          setDownloaded(next)
           setSpeedBps(next / elapsedSec)
-          return next
-        })
+        }
+        return
       }
 
-      if (event.event === 'Finished' && totalRef.current === 0) {
-        totalRef.current = downloadedRef.current
-        setTotal(downloadedRef.current)
+      if (event.event === 'Finished') {
+        const finalBytes = downloadedRef.current
+        if (totalRef.current === 0) {
+          totalRef.current = finalBytes
+          setTotal(finalBytes)
+        }
+        setDownloaded(finalBytes)
+        setInstalling(true)
       }
     }
 
@@ -298,6 +407,7 @@ export function UpdateViewer({ ref }: { ref?: Ref<UpdateDialogRef> }) {
         },
       )
       if (result.ok && result.value) {
+        setInstalling(true)
         await mutate(() => restartApp(), {
           id: 'restart-app',
           errorNotice: false,
@@ -307,6 +417,7 @@ export function UpdateViewer({ ref }: { ref?: Ref<UpdateDialogRef> }) {
       showNotice.error(err)
     } finally {
       setUpdateState(false)
+      setInstalling(false)
       setDownloaded(0)
       setTotal(0)
       setSpeedBps(0)
@@ -314,6 +425,10 @@ export function UpdateViewer({ ref }: { ref?: Ref<UpdateDialogRef> }) {
       totalRef.current = 0
     }
   })
+
+  const releaseTag = updateInfo?.version
+    ? `v${updateInfo.version.replace(/^v/i, '')}`
+    : ''
 
   return (
     <BaseDialog
@@ -347,7 +462,9 @@ export function UpdateViewer({ ref }: { ref?: Ref<UpdateDialogRef> }) {
             sx={{ whiteSpace: 'nowrap' }}
             onClick={() => {
               openUrlWithNotice(
-                `https://github.com/Jzay-828/ZayVerge/releases/tag/v${updateInfo?.version}`,
+                releaseTag
+                  ? `https://github.com/Jzay-828/ZayVerge/releases/tag/${releaseTag}`
+                  : 'https://github.com/Jzay-828/ZayVerge/releases',
               )
             }}
           >
@@ -365,16 +482,10 @@ export function UpdateViewer({ ref }: { ref?: Ref<UpdateDialogRef> }) {
       }}
       okBtn={t('settings.modals.update.actions.update')}
       cancelBtn={t('shared.actions.cancel')}
-      onClose={() => setOpen(false)}
-      onCancel={() => {
-        if (updateState) {
-          void mutate(() => cancelUpdateDownload(), {
-            id: 'cancel-update-download',
-            errorNotice: false,
-          }).catch(showNotice.error)
-        }
-        setOpen(false)
-      }}
+      disableOk={updateState || breakChangeFlag || !updateInfo}
+      loading={updateState}
+      onClose={() => closeDialog(true)}
+      onCancel={() => closeDialog(true)}
       onOk={onUpdate}
     >
       <Box
@@ -496,83 +607,8 @@ export function UpdateViewer({ ref }: { ref?: Ref<UpdateDialogRef> }) {
         {open && (
           <Suspense fallback={<LinearProgress />}>
             <LazyReactMarkdown
-              remarkPlugins={[remarkGitHubAlertsPlugin]}
-              components={{
-                a: ({ href, children, ...props }) => {
-                  const isFragment = href?.startsWith('#') ?? false
-                  const renderedHref = isFragment
-                    ? `#${UPDATE_MARKDOWN_ID_PREFIX}${href?.slice(1)}`
-                    : href
-                      ? '#'
-                      : undefined
-
-                  return (
-                    <a
-                      {...props}
-                      href={renderedHref}
-                      target={undefined}
-                      rel={undefined}
-                      onClick={(event) => {
-                        if (isFragment) return
-                        event.preventDefault()
-                        if (!href) return
-                        openUrlWithNotice(href)
-                      }}
-                      onAuxClick={(event) => {
-                        if (isFragment) return
-                        event.preventDefault()
-                        if (event.button === 1 && href) {
-                          openUrlWithNotice(href)
-                        }
-                      }}
-                    >
-                      {children}
-                    </a>
-                  )
-                },
-                blockquote: ({ className, children }) => {
-                  const alertType = getAlertTypeFromClassName(className)
-
-                  if (!alertType) {
-                    return (
-                      <blockquote className={className}>{children}</blockquote>
-                    )
-                  }
-
-                  return (
-                    <Box
-                      component="blockquote"
-                      className={className}
-                      sx={(theme) => {
-                        const color = GITHUB_ALERTS[alertType].color
-                        return {
-                          m: '12px 0 18px',
-                          px: 2,
-                          py: 1,
-                          borderLeft: `4px solid ${color}`,
-                          borderRadius: 'var(--cv-r-md)',
-                          bgcolor: alpha(
-                            color,
-                            theme.palette.mode === 'dark' ? 0.16 : 0.08,
-                          ),
-                          '& p': {
-                            my: 0.75,
-                          },
-                          '& .markdown-alert-title': {
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 0.75,
-                            fontWeight: 700,
-                            lineHeight: 1.4,
-                          },
-                        }
-                      }}
-                    >
-                      {children}
-                    </Box>
-                  )
-                },
-              }}
+              remarkPlugins={remarkPlugins}
+              components={markdownComponents}
             >
               {markdownContent}
             </LazyReactMarkdown>
@@ -592,21 +628,28 @@ export function UpdateViewer({ ref }: { ref?: Ref<UpdateDialogRef> }) {
             }}
           >
             <span>
-              {(downloaded / (1024 * 1024)).toFixed(1)} MB
-              {total > 0
-                ? ` / ${(total / (1024 * 1024)).toFixed(1)} MB (${progress.toFixed(0)}%)`
-                : ''}
+              {installing
+                ? '正在启动安装程序...'
+                : downloaded > 0 || total > 0
+                  ? `${(downloaded / (1024 * 1024)).toFixed(1)} MB${
+                      total > 0
+                        ? ` / ${(total / (1024 * 1024)).toFixed(1)} MB (${progress.toFixed(0)}%)`
+                        : ''
+                    }`
+                  : '正在连接高速更新源...'}
             </span>
             <span>
-              {speedBps >= 1024 * 1024
-                ? `${(speedBps / (1024 * 1024)).toFixed(2)} MB/s`
-                : speedBps > 0
-                  ? `${(speedBps / 1024).toFixed(0)} KB/s`
-                  : '...'}
+              {installing
+                ? ''
+                : speedBps >= 1024 * 1024
+                  ? `${(speedBps / (1024 * 1024)).toFixed(2)} MB/s`
+                  : speedBps > 0
+                    ? `${(speedBps / 1024).toFixed(0)} KB/s`
+                    : '...'}
             </span>
           </Box>
           <LinearProgress
-            variant={total > 0 ? 'determinate' : 'indeterminate'}
+            variant={!installing && total > 0 ? 'determinate' : 'indeterminate'}
             value={progress}
           />
         </Box>

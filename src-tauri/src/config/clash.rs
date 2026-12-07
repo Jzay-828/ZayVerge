@@ -37,7 +37,7 @@ impl IClashTemp {
                     && let Value::String(s) = val
                     && s.is_empty()
                 {
-                    *s = "set-your-secret".into();
+                    *s = Self::generate_secret();
                 }
 
                 Self(Self::guard(map))
@@ -107,10 +107,24 @@ impl IClashTemp {
             ]
             .into(),
         );
-        map.insert("secret".into(), "set-your-secret".into());
+        map.insert("secret".into(), Self::generate_secret().into());
         map.insert("external-controller-cors".into(), cors_map.into());
         map.insert("unified-delay".into(), true.into());
         Self(map)
+    }
+
+    fn generate_secret() -> std::string::String {
+        use std::fmt::Write as _;
+        let mut bytes = [0u8; 16];
+        if getrandom::fill(&mut bytes).is_ok() {
+            let mut hex = std::string::String::with_capacity(32);
+            for b in bytes {
+                let _ = write!(&mut hex, "{b:02x}");
+            }
+            hex
+        } else {
+            format!("zv-{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default())
+        }
     }
 
     fn guard(mut config: Mapping) -> Mapping {

@@ -102,14 +102,19 @@ export const ProviderButton = () => {
       )
       setUpdating(newUpdating)
 
+      const failedNames: string[] = []
       for (const name of allProviders) {
         try {
-          await mutate(() => updateProxyProvider(name), {
+          const res = await mutate(() => updateProxyProvider(name), {
             id: `update-proxy-provider-${name}`,
             errorNotice: false,
           })
+          if (!res.ok) {
+            failedNames.push(name)
+          }
           setUpdating((prev) => ({ ...prev, [name]: false }))
         } catch (err) {
+          failedNames.push(name)
           console.error(`更新 ${name} 失败`, err)
         }
       }
@@ -120,7 +125,13 @@ export const ProviderButton = () => {
         errorNotice: false,
       })
 
-      showNotice.success('proxies.feedback.notifications.provider.allUpdated')
+      if (failedNames.length > 0) {
+        showNotice.error('proxies.feedback.notifications.provider.genericError', {
+          message: failedNames.join(', '),
+        })
+      } else {
+        showNotice.success('proxies.feedback.notifications.provider.allUpdated')
+      }
     } catch (err) {
       showNotice.error('proxies.feedback.notifications.provider.genericError', {
         message: String(err),

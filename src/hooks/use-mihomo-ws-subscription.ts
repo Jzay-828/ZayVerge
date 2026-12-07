@@ -104,6 +104,10 @@ const createSharedSubscriptionEntry = (
       }
 
       ws.addListener((msg: Message) => {
+        if ((msg as { type: string }).type === 'Close') {
+          void entry.scheduleReconnect()
+          return
+        }
         if (msg.type !== 'Text') return
         const activeOwner = pickActiveOwner(entry)
         if (!activeOwner) return
@@ -239,10 +243,10 @@ export const useMihomoWsSubscription = <T>(
     let wrappedNext: NextFn<T>
 
     const baseNext: NextFn<T> = (error, data) => {
-      if (error !== undefined && error !== null) {
+      if (data === undefined) return
+      if (error !== undefined && error !== null && typeof data === 'function') {
         return
       }
-      if (data === undefined) return
       const resolved = resolveNextData(data, subscriptionCacheKey)
       writeSubscriptionSnapshot(subscriptionCacheKey, resolved)
     }
@@ -336,6 +340,7 @@ export const useMihomoWsSubscription = <T>(
           entry.reconnectTimer = null
         }
         sharedSubscriptions.delete(subscriptionCacheKey)
+        subscriptionSnapshots.delete(subscriptionCacheKey)
         void closeSharedSocket(entry)
       }
     }

@@ -436,9 +436,27 @@ impl CoreManager {
         #[cfg(target_os = "windows")]
         self.set_job_handle(None);
         proxy_control::stop_guard().await;
+        for attempt in 1..=3 {
+            match proxy_control::clear().await {
+                Ok(()) => break,
+                Err(err) => {
+                    logging!(
+                        warn,
+                        Type::Core,
+                        "Failed to clear system proxy after unexpected sidecar exit (attempt {attempt}/3): {err:#}"
+                    );
+                }
+            }
+        }
         self.core_stopped();
         #[cfg(target_os = "macos")]
         crate::utils::resolve::dns::sync_public_dns().await;
+        if !handle::Handle::global().is_exiting() {
+            handle::Handle::notice(
+                crate::core::notify::NoticeStatus::CoreStartError,
+                "内核意外退出，已自动关闭系统代理以避免断网，请重新启动内核或重启应用",
+            );
+        }
     }
 }
 

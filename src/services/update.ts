@@ -1,11 +1,15 @@
-import {
-  check,
-  type CheckOptions,
-  type Update,
-} from '@tauri-apps/plugin-updater'
+import { type CheckOptions } from '@tauri-apps/plugin-updater'
 import { compareVersions as compareSemver } from 'compare-versions'
 
 import { version as appVersion } from '@root/package.json'
+import { checkAppUpdate } from '@/services/cmds'
+
+export interface UpdateInfo {
+  available: boolean
+  version: string
+  body?: string | null
+  date?: string | null
+}
 
 const SEMVER_FULL_REGEX =
   /^\d+(?:\.\d+){1,2}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
@@ -41,47 +45,27 @@ const compareVersions = (a: string | null, b: string | null): number | null => {
   }
 }
 
-const resolveRemoteVersion = (update: Update): string | null => {
-  const primary = ensureSemver(update.version)
-  if (primary) return primary
-
-  const fallbackPrimary = extractSemver(update.version)
-  if (fallbackPrimary) return fallbackPrimary
-
-  const raw = update.rawJson ?? {}
-  const rawVersion = ensureSemver(
-    typeof raw.version === 'string' ? raw.version : null,
-  )
-  if (rawVersion) return rawVersion
-
-  const tagVersion = extractSemver(
-    typeof raw.tag_name === 'string' ? raw.tag_name : null,
-  )
-  if (tagVersion) return tagVersion
-
-  const nameVersion = extractSemver(
-    typeof raw.name === 'string' ? raw.name : null,
-  )
-  if (nameVersion) return nameVersion
-
-  return null
-}
-
 const localVersionNormalized = normalizeVersion(appVersion)
 
 export const checkUpdateSafe = async (
-  options?: CheckOptions,
-): Promise<Update | null> => {
-  const update = await check(options)
-  if (!update) return null
+  _options?: CheckOptions,
+): Promise<UpdateInfo | null> => {
+  const info = await checkAppUpdate()
+  if (!info) return null
 
-  const remoteVersion = resolveRemoteVersion(update)
+  const remoteVersion =
+    ensureSemver(info.version) ?? extractSemver(info.version)
   const cmp = compareVersions(remoteVersion, localVersionNormalized)
   if (cmp !== null && cmp <= 0) {
     return null
   }
 
-  return update
+  return {
+    available: true,
+    version: info.version,
+    body: info.body,
+    date: info.date,
+  }
 }
 
 export type { CheckOptions }

@@ -603,7 +603,7 @@ pub fn init_scheme() -> Result<()> {
     let (default_icon, _) = hkcu.create_subkey("Software\\Classes\\Clash\\DefaultIcon")?;
     default_icon.set_value("", &app_exe)?;
     let (command, _) = hkcu.create_subkey("Software\\Classes\\Clash\\Shell\\Open\\Command")?;
-    command.set_value("", &format!("{app_exe} \"%1\""))?;
+    command.set_value("", &format!("\"{app_exe}\" \"%1\""))?;
 
     Ok(())
 }

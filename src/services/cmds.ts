@@ -29,6 +29,7 @@ export type {
   ListenerProbe,
   UnlockItem,
   AiServiceCheck,
+  AppUpdateInfo,
   NetworkDiagnostics,
   ProxyBandwidthResult,
 } from './bindings'
@@ -292,6 +293,10 @@ export async function upgradeClashCore(force = false) {
 
 export async function restartApp() {
   return commands.restartApp()
+}
+
+export async function checkAppUpdate() {
+  return commands.checkAppUpdate()
 }
 
 export async function installUpdate(

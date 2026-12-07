@@ -487,7 +487,7 @@ fn create_subcreate_proxy_menu_item(
                     .iter()
                     .filter_map(|proxy_str| {
                         let is_selected = *proxy_str == now_proxy;
-                        let item_id = format!("proxy_{}_{}", group_name, proxy_str);
+                        let item_id = format!("proxy_{}_{}_{}", group_name.len(), group_name, proxy_str);
 
                         let delay_text = proxy_nodes_data
                             .proxies
@@ -995,7 +995,14 @@ fn on_menu_event(_: &AppHandle, event: MenuEvent) {
                     Some(r) => r,
                     None => return,
                 };
-                let (group_name, proxy_name) = match rest.split_once('_') {
+                let parsed = rest.split_once('_').and_then(|(len_str, payload)| {
+                    let group_len = len_str.parse::<usize>().ok()?;
+                    let group = payload.get(..group_len)?;
+                    let tail = payload.get(group_len..)?;
+                    let proxy = tail.strip_prefix('_')?;
+                    Some((group, proxy))
+                });
+                let (group_name, proxy_name) = match parsed.or_else(|| rest.split_once('_')) {
                     Some((g, p)) => (g, p),
                     None => return,
                 };

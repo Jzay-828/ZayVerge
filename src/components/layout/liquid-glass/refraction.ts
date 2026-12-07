@@ -34,11 +34,13 @@ export interface GlassShape {
 
 interface Baked {
   filter: string
+  filterId?: string
   rim: string
   inner: string
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
+const MAX_CACHE_ENTRIES = 24
 const cache = new Map<string, Promise<Baked>>()
 let defs: SVGDefsElement | null = null
 let counter = 0
@@ -572,8 +574,25 @@ function assemble(
   container().append(filter)
   return {
     filter: `url(#${id})`,
+    filterId: id,
     rim: rim ? `url("${rim}")` : '',
     inner: `url("${mask}")`,
+  }
+}
+
+function evictOldestCacheEntry() {
+  while (cache.size > MAX_CACHE_ENTRIES) {
+    const oldestKey = cache.keys().next().value
+    if (oldestKey === undefined) break
+    const oldestPromise = cache.get(oldestKey)
+    cache.delete(oldestKey)
+    if (oldestPromise) {
+      void oldestPromise.then((entry) => {
+        if (entry.filterId) {
+          document.getElementById(entry.filterId)?.remove()
+        }
+      })
+    }
   }
 }
 
@@ -590,16 +609,19 @@ export function glassFor(
   const w = Math.round(width)
   const h = Math.round(height)
   const r = Math.min(w / 2, h / 2, Math.max(0, radius))
+  const dprKey = Math.round((window.devicePixelRatio || 1) * 100)
   const full = resolve(shape, w, h)
   const key = [
     w,
     h,
     Math.round(r * 2) / 2,
+    dprKey,
     full.kind,
     full.bezel.toFixed(1),
     full.thickness.toFixed(1),
     full.ior,
     full.zoom,
+    full.zoomX,
     full.dispersion,
     full.strength,
     full.inset,
@@ -610,9 +632,14 @@ export function glassFor(
     needRim ? 1 : 0,
   ].join('|')
   let baked = cache.get(key)
-  if (!baked) {
+  if (baked) {
+    // Refresh LRU position
+    cache.delete(key)
+    cache.set(key, baked)
+  } else {
     baked = bake(w, h, r, full, pad, fringe, needFilter, needRim)
     cache.set(key, baked)
+    evictOldestCacheEntry()
   }
   return baked
 }

@@ -269,6 +269,7 @@ impl CoreConfigValidator {
             use boa_engine::{Context, Source};
 
             let mut context = Context::default();
+            context.runtime_limits_mut().set_loop_iteration_limit(1_000_000);
             let _ = context.eval(Source::from_bytes(
                 "var console = Object.freeze({log(...data){},info(...data){},error(...data){},debug(...data){}});",
             ));
@@ -385,12 +386,15 @@ impl CoreConfigValidator {
             }
         };
         let command = command.args(["-t", "-d", app_dir_str, "-f", config_path]);
-        let output = command.output().await.map_err(|error| {
-            anyhow::anyhow!(
-                "failed to run validation core {clash_core:?} for config {config_path:?} in data directory {}: {error:#}",
-                app_dir.display()
-            )
-        })?;
+        let output = tokio::time::timeout(std::time::Duration::from_secs(30), command.output())
+            .await
+            .map_err(|_| anyhow::anyhow!("validation core {clash_core:?} timed out after 30s"))?
+            .map_err(|error| {
+                anyhow::anyhow!(
+                    "failed to run validation core {clash_core:?} for config {config_path:?} in data directory {}: {error:#}",
+                    app_dir.display()
+                )
+            })?;
 
         let status = &output.status;
         let stderr = &output.stderr;

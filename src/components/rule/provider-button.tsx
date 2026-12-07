@@ -96,14 +96,19 @@ export const ProviderButton = () => {
       )
       setUpdating(newUpdating)
 
+      const failedNames: string[] = []
       for (const name of allProviders) {
         try {
-          await mutate(() => updateRuleProvider(name), {
+          const res = await mutate(() => updateRuleProvider(name), {
             id: `update-rule-provider-${name}`,
             errorNotice: false,
           })
+          if (!res.ok) {
+            failedNames.push(name)
+          }
           setUpdating((prev) => ({ ...prev, [name]: false }))
         } catch (err) {
+          failedNames.push(name)
           console.error(`更新 ${name} 失败`, err)
         }
       }
@@ -115,7 +120,13 @@ export const ProviderButton = () => {
         errorNotice: false,
       })
 
-      showNotice.success('rules.feedback.notifications.provider.allUpdated')
+      if (failedNames.length > 0) {
+        showNotice.error('rules.feedback.notifications.provider.genericError', {
+          message: failedNames.join(', '),
+        })
+      } else {
+        showNotice.success('rules.feedback.notifications.provider.allUpdated')
+      }
     } catch (err) {
       showNotice.error('rules.feedback.notifications.provider.genericError', {
         message: String(err),

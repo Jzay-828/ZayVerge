@@ -182,11 +182,14 @@ async fn collect_profile_items(profiles: &IProfiles) -> Result<ProfileItems> {
         }
     };
 
-    let merge_uid = current_item.current_merge().cloned().unwrap_or_else(|| "Merge".into());
+    let merge_uid = current_item
+        .current_merge()
+        .filter(|uid| uid.as_str() != "Merge")
+        .cloned();
     let script_uid = current_item
         .current_script()
-        .cloned()
-        .unwrap_or_else(|| "Script".into());
+        .filter(|uid| uid.as_str() != "Script")
+        .cloned();
     let rules_uid = current_item.current_rules().cloned().unwrap_or_else(|| "Rules".into());
     let proxies_uid = current_item
         .current_proxies()
@@ -200,11 +203,11 @@ async fn collect_profile_items(profiles: &IProfiles) -> Result<ProfileItems> {
     let name = current_item.name.clone().unwrap_or_default();
 
     let (merge_item, script_item, rules_item, proxies_item, groups_item, global_merge, global_script) = tokio::join!(
-        chain_item_or_default(profiles.get_item(&merge_uid).ok(), || ChainItem {
+        chain_item_or_default(merge_uid.as_deref().and_then(|uid| profiles.get_item(uid).ok()), || ChainItem {
             uid: "".into(),
             data: ChainType::Merge(Mapping::new()),
         },),
-        chain_item_or_default(profiles.get_item(&script_uid).ok(), || ChainItem {
+        chain_item_or_default(script_uid.as_deref().and_then(|uid| profiles.get_item(uid).ok()), || ChainItem {
             uid: "".into(),
             data: ChainType::Script(tmpl::ITEM_SCRIPT.into()),
         },),
@@ -283,22 +286,25 @@ async fn process_global_items(
     (config, exists_keys, result_map)
 }
 
-fn process_seq_items(
+fn process_proxy_group_seq_items(
     mut config: Mapping,
-    rules_item: ChainItem,
     proxies_item: ChainItem,
     groups_item: ChainItem,
 ) -> Mapping {
-    if let ChainType::Rules(rules) = rules_item.data {
-        config = use_seq(rules, config, "rules");
-    }
-
     if let ChainType::Proxies(proxies) = proxies_item.data {
         config = use_seq(proxies, config, "proxies");
     }
 
     if let ChainType::Groups(groups) = groups_item.data {
         config = use_seq(groups, config, "proxy-groups");
+    }
+
+    config
+}
+
+fn process_rules_seq_item(mut config: Mapping, rules_item: ChainItem) -> Mapping {
+    if let ChainType::Rules(rules) = rules_item.data {
+        config = use_seq(rules, config, "rules");
     }
 
     config
@@ -901,7 +907,7 @@ pub async fn enhance(
         dns_override_confirmation,
     );
     let enable_dns_settings = dns_override.enabled;
-    let config = profile.config;
+    let config = use_lowercase_owned(profile.config);
     let merge_item = profile.merge_item;
     let script_item = profile.script_item;
     let rules_item = profile.rules_item;
@@ -913,7 +919,7 @@ pub async fn enhance(
 
     let result_map = HashMap::new();
 
-    let config = process_seq_items(config, rules_item, proxies_item, groups_item);
+    let config = process_proxy_group_seq_items(config, proxies_item, groups_item);
     let exists_keys = use_keys(&config).collect::<Vec<_>>();
     let gui_tun_keys = gui_tun_keys(&clash_config);
 
@@ -956,6 +962,10 @@ pub async fn enhance(
         &authoritative,
     )
     .await;
+
+    // Apply per-profile rules (including quick rules from Connections) AFTER global/profile
+    // Merge & Script overrides so user quick rules always take top precedence.
+    let config = process_rules_seq_item(config, rules_item);
 
     notify_discarded_keys(authoritative.overridden(&authoritative, &authoritative.current(&config)));
     let config = authoritative.enforce(config);

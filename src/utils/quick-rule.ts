@@ -2,13 +2,11 @@ import * as yaml from 'js-yaml'
 import { closeConnection } from 'tauri-plugin-mihomo-api'
 
 import {
-  enhanceProfiles,
   getProfiles,
   getProxyView,
   readProfileFile,
   saveProfileFile,
 } from '@/services/cmds'
-import { parseYamlSafe } from '@/utils/yaml'
 
 const MULTI_PART_TLDS = new Set([
   'co.uk',
@@ -21,24 +19,55 @@ const MULTI_PART_TLDS = new Set([
   'gov.cn',
   'edu.cn',
   'com.hk',
+  'org.hk',
+  'edu.hk',
+  'gov.hk',
   'com.tw',
   'org.tw',
+  'edu.tw',
+  'gov.tw',
   'co.jp',
   'ne.jp',
   'or.jp',
+  'org.jp',
   'go.jp',
   'ac.jp',
   'com.au',
   'net.au',
   'org.au',
   'com.sg',
+  'com.my',
   'com.br',
   'co.kr',
   'co.in',
   'co.nz',
+  'eu.org',
+])
+
+// Shared multi-tenant hosting domains: keep 3 labels (e.g. app.github.io) so routing
+// one site never accidentally overrides the entire platform.
+const SHARED_PLATFORM_SUFFIXES = new Set([
+  'github.io',
+  'githubusercontent.com',
+  'pages.dev',
+  'workers.dev',
+  'vercel.app',
+  'netlify.app',
+  'web.app',
+  'firebaseapp.com',
+  'googleapis.com',
+  'googleusercontent.com',
+  'amazonaws.com',
+  'cloudfront.net',
+  'azurewebsites.net',
+  'herokuapp.com',
+  'fly.dev',
+  'onrender.com',
 ])
 
 const IPV4_REGEX = /^(?:\d{1,3}\.){3}\d{1,3}$/
+const AUXILIARY_GROUP_RE =
+  /(广告|拦截|reject|direct|直连|国内|domestic|apple|bilibili|隐私|adblock)/i
 
 export interface QuickRuleTarget {
   ruleType: 'DOMAIN-SUFFIX' | 'IP-CIDR' | 'IP-CIDR6' | 'PROCESS-NAME'
@@ -51,7 +80,25 @@ export function extractHostTarget(
   rawHost?: string | null,
 ): QuickRuleTarget | null {
   if (!rawHost) return null
-  const cleaned = rawHost.trim().replace(/^\[|\]$/g, '')
+  let cleaned = rawHost.trim()
+  if (!cleaned) return null
+
+  // Handle bracketed IPv6 with optional :port, e.g. [2001:db8::1]:443
+  if (cleaned.startsWith('[')) {
+    const closeIdx = cleaned.indexOf(']')
+    cleaned = closeIdx > 1 ? cleaned.slice(1, closeIdx) : cleaned.slice(1)
+  } else if (cleaned.includes(':') && !cleaned.includes('::')) {
+    // Strip trailing :port from host:port or IPv4:port when there is only one colon
+    const colonCount = (cleaned.match(/:/g) ?? []).length
+    if (colonCount === 1) {
+      cleaned = cleaned.split(':')[0]
+    }
+  }
+
+  // Strip IPv6 zone identifier (e.g. fe80::1%eth0)
+  if (cleaned.includes('%')) {
+    cleaned = cleaned.split('%')[0]
+  }
   if (!cleaned) return null
 
   if (IPV4_REGEX.test(cleaned)) {
@@ -84,7 +131,8 @@ export function extractHostTarget(
 
   const lastTwo = parts.slice(-2).join('.')
   const rootDomain =
-    parts.length >= 3 && MULTI_PART_TLDS.has(lastTwo)
+    parts.length >= 3 &&
+    (MULTI_PART_TLDS.has(lastTwo) || SHARED_PLATFORM_SUFFIXES.has(lastTwo))
       ? parts.slice(-3).join('.')
       : lastTwo
 
@@ -99,7 +147,7 @@ export function extractProcessTarget(
   rawProcess?: string | null,
 ): QuickRuleTarget | null {
   const cleaned = rawProcess?.trim()
-  if (!cleaned) return null
+  if (!cleaned || cleaned.includes(',')) return null
   return {
     ruleType: 'PROCESS-NAME',
     value: cleaned,
@@ -125,10 +173,14 @@ function sameRuleMatcher(existingRule: string, target: QuickRuleTarget) {
 export async function resolvePrimaryProxyGroup(): Promise<string> {
   try {
     const view = await getProxyView()
-    const selector = view.groups.find(
+    const selectors = view.groups.filter(
       (g) => g.type === 'Selector' && g.name !== 'GLOBAL',
     )
-    if (selector?.name) return selector.name
+    const primarySelector = selectors.find(
+      (g) => !AUXILIARY_GROUP_RE.test(g.name),
+    )
+    if (primarySelector?.name) return primarySelector.name
+    if (selectors[0]?.name) return selectors[0].name
     const first = view.groups.find((g) => g.name !== 'GLOBAL')
     if (first?.name) return first.name
   } catch {
@@ -150,14 +202,32 @@ export async function applyQuickRule({
 }: ApplyQuickRuleOptions): Promise<string> {
   const profiles = await getProfiles()
   const current = profiles?.items?.find((item) => item?.uid === profiles.current)
-  const rulesUid = current?.option?.rules
+  const rulesUid =
+    current?.option?.rules ??
+    profiles?.items?.find((item) => item?.uid === 'Rules')?.uid
 
   if (!rulesUid) {
     throw new Error('NO_RULES_PROFILE')
   }
 
   const rawYaml = await readProfileFile(rulesUid)
-  const parsed = (parseYamlSafe(rawYaml) ?? {}) as {
+  let parsedRaw: unknown = {}
+  if (rawYaml.trim()) {
+    try {
+      parsedRaw = yaml.load(rawYaml) ?? {}
+    } catch {
+      throw new Error('INVALID_RULES_YAML')
+    }
+  }
+  if (
+    typeof parsedRaw !== 'object' ||
+    parsedRaw === null ||
+    Array.isArray(parsedRaw)
+  ) {
+    throw new Error('INVALID_RULES_YAML')
+  }
+
+  const parsed = parsedRaw as {
     prepend?: unknown[]
     append?: unknown[]
     delete?: unknown[]
@@ -186,12 +256,11 @@ export async function applyQuickRule({
     { forceQuotes: true },
   )
 
+  // saveProfileFile validates and triggers a single runtime reload when rulesUid affects active profile
   const saved = await saveProfileFile(rulesUid, dumped)
   if (!saved) {
     throw new Error('SAVE_RULE_FAILED')
   }
-
-  await enhanceProfiles()
 
   if (closeConnectionId) {
     await closeConnection(closeConnectionId).catch(() => {})

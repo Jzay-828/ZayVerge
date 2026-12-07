@@ -105,11 +105,14 @@ export const ProfileMore = (props: Props) => {
       errorNotice: false,
     })
     if (!(result.ok && result.value === true)) {
-      await document.reload()
-      return
+      if (!result.ok && 'error' in result && result.error) {
+        showNotice.error(result.error)
+      }
+      return false
     }
     onSave?.(document.savedValue, currentValue)
     document.markSaved(currentValue)
+    return true
   })
 
   const handleResetToDefault = useCallback(() => {

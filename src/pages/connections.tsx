@@ -106,6 +106,30 @@ const orderFunctionMap = ORDER_OPTIONS.reduce<Record<OrderKey, OrderFunc>>(
 )
 
 const EMPTY_CONNECTIONS: IConnectionsItem[] = []
+const ConnectionsTrafficSummary = ({
+  pageVisible,
+}: {
+  pageVisible: boolean
+}) => {
+  const { t } = useTranslation()
+  const {
+    response: { data: traffic },
+  } = useTrafficData({ enabled: pageVisible })
+
+  return (
+    <>
+      <Box sx={{ mx: 1 }}>
+        {t('shared.labels.downloaded')}:{' '}
+        {parseTraffic(traffic?.downTotal || 0).join(' ')}
+      </Box>
+      <Box sx={{ mx: 1 }}>
+        {t('shared.labels.uploaded')}:{' '}
+        {parseTraffic(traffic?.upTotal || 0).join(' ')}
+      </Box>
+    </>
+  )
+}
+
 const ConnectionsPage = () => {
   const { t } = useTranslation()
   const pageVisible = useVisibility()
@@ -122,9 +146,6 @@ const ConnectionsPage = () => {
     response: { data: connections },
     clearClosedConnections,
   } = useConnectionData({ enabled: pageVisible })
-  const {
-    response: { data: traffic },
-  } = useTrafficData({ enabled: pageVisible })
 
   const [setting, setSetting] = useConnectionSetting()
 
@@ -165,9 +186,12 @@ const ConnectionsPage = () => {
     connection: IConnectionsItem
   } | null>(null)
 
+  const filterConnRef = useRef(filterConn)
+  filterConnRef.current = filterConn
+
   const handleRowContextMenu = useCallback(
     (event: ReactMouseEvent, id: string) => {
-      const connection = filterConn.find((item) => item.id === id)
+      const connection = filterConnRef.current.find((item) => item.id === id)
       if (!connection) return
       setContextMenu({
         mouseX: event.clientX + 2,
@@ -175,7 +199,7 @@ const ConnectionsPage = () => {
         connection,
       })
     },
-    [filterConn],
+    [],
   )
 
   const closeContextMenu = useCallback(() => {
@@ -239,12 +263,12 @@ const ConnectionsPage = () => {
 
   const showDetailById = useCallback(
     (id: string) => {
-      const connection = filterConn.find((item) => item.id === id)
+      const connection = filterConnRef.current.find((item) => item.id === id)
       if (connection) {
         detailRef.current?.open(connection, connectionsType === 'closed')
       }
     },
-    [connectionsType, filterConn],
+    [connectionsType],
   )
 
   const onCloseAll = useLockFn(() =>
@@ -281,13 +305,7 @@ const ConnectionsPage = () => {
       }}
       header={
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-          <Box sx={{ mx: 1 }}>
-            {t('shared.labels.downloaded')}:{' '}
-            {parseTraffic(traffic?.downTotal || 0)}
-          </Box>
-          <Box sx={{ mx: 1 }}>
-            {t('shared.labels.uploaded')}: {parseTraffic(traffic?.upTotal || 0)}
-          </Box>
+          <ConnectionsTrafficSummary pageVisible={pageVisible} />
           <IconButton
             color="inherit"
             size="small"

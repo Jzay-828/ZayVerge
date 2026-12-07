@@ -537,10 +537,11 @@ Function CheckVCRuntime64
   Push $R1
   StrCpy $VC_RUNTIME_READY "0"
   StrCpy $R1 "$WINDIR\Sysnative"
-  IfFileExists "$R1\kernel32.dll" 0 +3
+  IfFileExists "$R1\kernel32.dll" 0 check_system32
   IfFileExists "$R1\vcruntime140.dll" 0 missing
   IfFileExists "$R1\msvcp140.dll" 0 missing
   Goto found
+  check_system32:
   StrCpy $R1 "$WINDIR\System32"
   IfFileExists "$R1\vcruntime140.dll" 0 missing
   IfFileExists "$R1\msvcp140.dll" 0 missing
@@ -951,12 +952,13 @@ Section Install
   CreateDirectory "$0"
   DetailPrint "Ensured user startup folder exists: $0"
 
-  ; Remove stale ZayVerge window-state files so default frameless window (no system titlebar) applies cleanly
-  DetailPrint "Removing ZayVerge window-state.json / .window-state.json"
+  ; Remove stale ZayVerge window_state files so default frameless window (no system titlebar) applies cleanly
+  DetailPrint "Removing ZayVerge window_state.json / window-state.json"
+  Delete "$APPDATA\${BUNDLEID}\window_state.json"
   Delete "$APPDATA\${BUNDLEID}\window-state.json"
   Delete "$APPDATA\${BUNDLEID}\.window-state.json"
 
-  ; Write one-shot post-install marker so ZayVerge recommends enabling TUN mode on first launch
+  ; Write one-shot post-install markers ONLY on fresh installs (never override user preferences on update)
   CreateDirectory "$APPDATA\${BUNDLEID}"
   ${If} $UpdateMode <> 1
     FileOpen $0 "$APPDATA\${BUNDLEID}\.just-installed" w
@@ -964,13 +966,12 @@ Section Install
       FileWrite $0 "1"
       FileClose $0
     ${EndIf}
-  ${EndIf}
 
-  ; Enable auto_check_update by default after running installer (one-shot, respects future user toggle)
-  FileOpen $0 "$APPDATA\${BUNDLEID}\.enable-auto-update-once" w
-  ${If} $0 != ""
-    FileWrite $0 "1"
-    FileClose $0
+    FileOpen $0 "$APPDATA\${BUNDLEID}\.enable-auto-update-once" w
+    ${If} $0 != ""
+      FileWrite $0 "1"
+      FileClose $0
+    ${EndIf}
   ${EndIf}
 
   !insertmacro SetContext
@@ -1135,11 +1136,13 @@ Section Uninstall
   !insertmacro RemoveVergeService
 
   ; Remove cached ZayVerge window state & post-install marker files
-  DetailPrint "Removing ZayVerge window-state.json / .window-state.json"
+  DetailPrint "Removing ZayVerge window_state.json & installer markers"
   SetShellVarContext current
+  Delete "$APPDATA\${BUNDLEID}\window_state.json"
   Delete "$APPDATA\${BUNDLEID}\window-state.json"
   Delete "$APPDATA\${BUNDLEID}\.window-state.json"
   Delete "$APPDATA\${BUNDLEID}\.just-installed"
+  Delete "$APPDATA\${BUNDLEID}\.enable-auto-update-once"
 
   !insertmacro SetContext
 
@@ -1157,9 +1160,11 @@ Section Uninstall
     Delete "$INSTDIR\\{{this}}"
   {{/each}}
 
-  ; A failed core upgrade leaves the displaced binary behind; it is never user data.
+  ; A failed core upgrade or isolated sidecar hardlink leaves binaries behind; remove them cleanly.
   Delete "$INSTDIR\verge-mihomo.old"
   Delete "$INSTDIR\verge-mihomo-alpha.old"
+  Delete "$INSTDIR\zayverge-mihomo.exe"
+  Delete "$INSTDIR\zayverge-mihomo-alpha.exe"
 
   ; Delete app associations
   {{#each file_associations as |association| ~}}

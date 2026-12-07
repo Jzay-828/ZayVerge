@@ -45,8 +45,7 @@ const LogPage = () => {
     // We only need to apply search filtering here
     return logData.filter((data) => {
       // 构建完整的搜索文本，包含时间、类型和内容
-      const searchText =
-        `${data.time || ''} ${data.type} ${data.payload}`.toLowerCase()
+      const searchText = `${data.time || ''} ${data.type} ${data.payload}`
 
       const matchesSearch = match(searchText)
 
@@ -65,13 +64,18 @@ const LogPage = () => {
   const scrollRef = useRef({ isNearBottom: true })
   const virtuosoRef = useRef<VirtualListHandle>(null)
 
+  const lastFilteredLog = filteredLogs[filteredLogs.length - 1]
   useEffect(() => {
-    if (!isDescending && scrollRef.current.isNearBottom) {
+    if (
+      !isDescending &&
+      scrollRef.current.isNearBottom &&
+      filteredLogs.length > 0
+    ) {
       virtuosoRef.current?.scrollToIndex(filteredLogs.length - 1, {
         behavior: 'smooth',
       })
     }
-  }, [isDescending, filteredLogs.length])
+  }, [isDescending, filteredLogs.length, lastFilteredLog])
 
   const handleLogLevelChange = (newLevel: LogFilter) => {
     setClashLog((pre) => ({ ...pre!, logFilter: newLevel }))

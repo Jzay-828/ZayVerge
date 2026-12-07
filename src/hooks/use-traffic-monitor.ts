@@ -383,9 +383,6 @@ export const useTrafficMonitorEnhanced = (options?: {
     return () => {
       unsubscribe?.()
       cleanup()
-      if (refCounter.getCount() === 0) {
-        client.stop()
-      }
     }
   }, [enabled, subscribeToSnapshots])
 

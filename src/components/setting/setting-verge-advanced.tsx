@@ -1,5 +1,6 @@
 import { ContentCopyRounded } from '@mui/icons-material'
 import { Typography } from '@mui/material'
+import { useLockFn } from 'ahooks'
 import { useCallback, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -21,12 +22,8 @@ import { APP_DISPLAY_VERSION } from '@/utils/app-display-version'
 
 import { BackupViewer } from './mods/backup-viewer'
 import { ConfigViewer } from './mods/config-viewer'
-import { HotkeyViewer } from './mods/hotkey-viewer'
-import { LayoutViewer } from './mods/layout-viewer'
 import { LiteModeViewer } from './mods/lite-mode-viewer'
-import { MiscViewer } from './mods/misc-viewer'
 import { SettingItem, SettingList } from './mods/setting-comp'
-import { ThemeViewer } from './mods/theme-viewer'
 import { UpdateViewer, type UpdateDialogRef } from './mods/update-viewer'
 
 interface Props {
@@ -37,15 +34,11 @@ const SettingVergeAdvanced = ({ onError: _ }: Props) => {
   const { t } = useTranslation()
 
   const configRef = useRef<DialogRef>(null)
-  const hotkeyRef = useRef<DialogRef>(null)
-  const miscRef = useRef<DialogRef>(null)
-  const themeRef = useRef<DialogRef>(null)
-  const layoutRef = useRef<DialogRef>(null)
   const updateRef = useRef<UpdateDialogRef>(null)
   const backupRef = useRef<DialogRef>(null)
   const liteModeRef = useRef<DialogRef>(null)
 
-  const onCheckUpdate = async () => {
+  const onCheckUpdate = useLockFn(async () => {
     try {
       const info = await checkUpdate()
       updateLastCheckTime()
@@ -61,32 +54,35 @@ const SettingVergeAdvanced = ({ onError: _ }: Props) => {
       console.warn('update check failed:', err)
       showNotice.warning(err)
     }
-  }
+  })
 
   const onExportDiagnosticInfo = useCallback(async () => {
-    await mutate(() => exportDiagnosticInfo(), {
+    const res = await mutate(() => exportDiagnosticInfo(), {
       id: 'export-diagnostic-info',
-      errorNotice: false,
     })
-    showNotice.success('shared.feedback.notifications.common.copySuccess', 1000)
+    if (res.ok) {
+      showNotice.success(
+        'shared.feedback.notifications.common.copySuccess',
+        1000,
+      )
+    }
   }, [])
 
   const copyVersion = useCallback(() => {
-    navigator.clipboard.writeText(APP_DISPLAY_VERSION).then(() => {
-      showNotice.success(
-        'settings.components.verge.advanced.notifications.versionCopied',
-        1000,
-      )
-    })
+    navigator.clipboard
+      .writeText(APP_DISPLAY_VERSION)
+      .then(() => {
+        showNotice.success(
+          'settings.components.verge.advanced.notifications.versionCopied',
+          1000,
+        )
+      })
+      .catch(showNotice.error)
   }, [])
 
   return (
     <SettingList title={t('settings.components.verge.advanced.title')}>
-      <ThemeViewer ref={themeRef} />
       <ConfigViewer ref={configRef} />
-      <HotkeyViewer ref={hotkeyRef} />
-      <MiscViewer ref={miscRef} />
-      <LayoutViewer ref={layoutRef} />
       <UpdateViewer ref={updateRef} />
       <BackupViewer ref={backupRef} />
       <LiteModeViewer ref={liteModeRef} />

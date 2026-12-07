@@ -51,6 +51,31 @@ const Layout = () => {
   const { decorated } = useWindowDecorations()
   const { maximized } = useWindowControls()
 
+  useEffect(() => {
+    const root = document.documentElement
+    const updateBlurState = () => {
+      if (document.hidden || !document.hasFocus()) {
+        root.setAttribute('data-window-blurred', '')
+      } else {
+        root.removeAttribute('data-window-blurred')
+      }
+    }
+    const onBlur = () => root.setAttribute('data-window-blurred', '')
+    const onFocus = () => {
+      if (!document.hidden) root.removeAttribute('data-window-blurred')
+    }
+    updateBlurState()
+    window.addEventListener('blur', onBlur)
+    window.addEventListener('focus', onFocus)
+    document.addEventListener('visibilitychange', updateBlurState)
+    return () => {
+      window.removeEventListener('blur', onBlur)
+      window.removeEventListener('focus', onFocus)
+      document.removeEventListener('visibilitychange', updateBlurState)
+      root.removeAttribute('data-window-blurred')
+    }
+  }, [])
+
   const customTitlebar = useMemo(
     () =>
       decorated === false ? (
@@ -133,12 +158,15 @@ const Layout = () => {
         elevation={0}
         className={`${OS} layout${navCollapsed ? ' layout--nav-collapsed' : ''}${maximized ? ' layout--maximized' : ''}`}
         onContextMenu={(e) => {
+          const target = e.target as HTMLElement | null
           if (
             OS === 'windows' &&
-            !['input', 'textarea'].includes(
-              e.currentTarget.tagName.toLowerCase(),
-            ) &&
-            !e.currentTarget.isContentEditable
+            target &&
+            !['input', 'textarea'].includes(target.tagName.toLowerCase()) &&
+            !target.isContentEditable &&
+            !target.closest(
+              'input, textarea, [contenteditable="true"], .monaco-editor',
+            )
           ) {
             e.preventDefault()
           }

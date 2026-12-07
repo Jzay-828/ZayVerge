@@ -61,8 +61,10 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
   const { decorated, toggleDecorations } = useWindowDecorations()
 
   useEffect(() => {
-    initIconPath()
-  }, [])
+    if (open) {
+      void initIconPath()
+    }
+  }, [open])
 
   async function initIconPath() {
     const appDir = await getAppDir()

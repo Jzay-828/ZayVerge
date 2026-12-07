@@ -314,9 +314,11 @@ export const useCustomTheme = () => {
           background-color: ${mode === 'light' ? '#ffffff' : '#2E303D'} !important;
         }
 
-        /* 移除可能的白色点或线条 */
-        * {
+        /* 移除鼠标点击的默认白框与多余阴影，但保留键盘 :focus-visible 可访问性焦点环 */
+        *:not(:focus-visible) {
           outline: none !important;
+        }
+        * {
           box-shadow: none !important;
         }
       `

@@ -19,16 +19,18 @@ export const useGroupDelays = (group: string | null): DelaySnapshot => {
   return useSyncExternalStore(subscribe, read, read)
 }
 
+const GROUP_KEY_SEP = '\0'
+
 /** Preserves unchanged group snapshot identities when another group settles. */
 export const useGroupsDelays = (
   groups: readonly string[],
 ): ReadonlyMap<string, DelaySnapshot> => {
   // Subscribe by group membership; callers rebuild the array on every render.
-  const groupKey = groups.join(' ')
+  const groupKey = groups.join(GROUP_KEY_SEP)
 
   const subscribe = useCallback(
     (onSettle: () => void) => {
-      const names = groupKey ? groupKey.split(' ') : []
+      const names = groupKey ? groupKey.split(GROUP_KEY_SEP) : []
       const unsubscribes = names.map((name) =>
         delayManager.addGroupListener(name, onSettle),
       )

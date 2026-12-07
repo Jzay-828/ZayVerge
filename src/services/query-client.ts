@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import useSWR, {
   type SWRConfiguration,
   type SWRResponse,
@@ -83,13 +84,15 @@ export function useQuery<T>(options: QueryOptions<T>): QueryResult<T> {
   } = options
 
   const fallbackDataSource = initialData ?? placeholderData
-  const fallbackData =
-    typeof fallbackDataSource === 'function'
-      ? (fallbackDataSource as () => T | undefined)()
-      : fallbackDataSource
-  const swr = useSWR<T>(enabled ? queryKey : null, queryFn, {
-    dedupingInterval: staleTime,
-    errorRetryCount: retry === false ? 0 : retry,
+  const fallbackData = useMemo(
+    () =>
+      typeof fallbackDataSource === 'function'
+        ? (fallbackDataSource as () => T | undefined)()
+        : fallbackDataSource,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [typeof fallbackDataSource === 'function' ? undefined : fallbackDataSource],
+  )
+  const swrOptions: SWRConfiguration<T> = {
     errorRetryInterval:
       typeof retryDelay === 'number'
         ? retryDelay
@@ -97,7 +100,7 @@ export function useQuery<T>(options: QueryOptions<T>): QueryResult<T> {
     fallbackData,
     keepPreviousData: placeholderData !== undefined,
     onErrorRetry: (_error, _key, config, revalidate, { retryCount }) => {
-      const maxRetries = config.errorRetryCount
+      const maxRetries = config.errorRetryCount ?? swrConfig.errorRetryCount
       if (maxRetries !== undefined && retryCount > maxRetries) return
 
       const interval =
@@ -109,12 +112,24 @@ export function useQuery<T>(options: QueryOptions<T>): QueryResult<T> {
         revalidate({ retryCount, dedupe: true })
       }, interval)
     },
-    revalidateOnFocus: refetchOnWindowFocus,
     revalidateOnMount,
-    revalidateOnReconnect: refetchOnReconnect,
     refreshInterval: refetchInterval || 0,
     refreshWhenHidden: refetchIntervalInBackground ?? false,
-  })
+  }
+  if (staleTime !== undefined) {
+    swrOptions.dedupingInterval = staleTime
+  }
+  if (retry !== undefined) {
+    swrOptions.errorRetryCount = retry === false ? 0 : retry
+  }
+  if (refetchOnWindowFocus !== undefined) {
+    swrOptions.revalidateOnFocus = refetchOnWindowFocus
+  }
+  if (refetchOnReconnect !== undefined) {
+    swrOptions.revalidateOnReconnect = refetchOnReconnect
+  }
+
+  const swr = useSWR<T>(enabled ? queryKey : null, queryFn, swrOptions)
 
   return {
     ...swr,

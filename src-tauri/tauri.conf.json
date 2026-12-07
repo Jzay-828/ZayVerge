@@ -1,5 +1,5 @@
 {
-  "version": "1.1.2",
+  "version": "1.2.0",
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "bundle": {
     "active": true,
@@ -53,11 +53,11 @@
       "assetProtocol": {
         "enable": true,
         "scope": {
-          "allow": ["**"],
-          "requireLiteralLeadingDot": false
+          "allow": ["$APPDATA/**", "$RESOURCE/**", "$LOCALDATA/**"],
+          "requireLiteralLeadingDot": true
         }
       },
-      "csp": null
+      "csp": "default-src 'self' data: blob: ipc: http://ipc.localhost https://ipc.localhost; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost https://asset.localhost data: blob: https:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost ws: wss: http://127.0.0.1:* http://localhost:* https:; object-src 'none'; base-uri 'self'"
     }
   }
 }

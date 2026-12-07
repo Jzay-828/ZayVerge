@@ -9,6 +9,7 @@ export interface ProxyBandwidthState {
 }
 
 const stateMap = new Map<string, ProxyBandwidthState>()
+let activeTestNode: string | null = null
 const listeners = new Set<() => void>()
 
 const emit = () => {
@@ -30,16 +31,23 @@ export function useProxyBandwidth(nodeName: string) {
     () => stateMap.get(nodeName) ?? EMPTY_STATE,
     () => EMPTY_STATE,
   )
+  const anyBandwidthLoading = useSyncExternalStore(
+    subscribe,
+    () => activeTestNode !== null,
+    () => false,
+  )
 
   const runBandwidthTest = useCallback(
     async (groupName: string) => {
-      if (stateMap.get(nodeName)?.loading) return
+      if (activeTestNode !== null || stateMap.get(nodeName)?.loading) return
+      activeTestNode = nodeName
       const prev = stateMap.get(nodeName)
       stateMap.set(nodeName, { ...prev, loading: true })
       emit()
 
       try {
         const res = await testProxyBandwidth(groupName, nodeName)
+        activeTestNode = null
         stateMap.set(nodeName, { loading: false, result: res })
         emit()
         const mb = (res.bytes / (1024 * 1024)).toFixed(1)
@@ -51,6 +59,7 @@ export function useProxyBandwidth(nodeName: string) {
           sec,
         })
       } catch (err: any) {
+        activeTestNode = null
         stateMap.set(nodeName, { ...prev, loading: false })
         emit()
         showNotice.error('proxies.feedback.notifications.bandwidthFailed', {
@@ -64,6 +73,7 @@ export function useProxyBandwidth(nodeName: string) {
 
   return {
     bandwidthLoading: snapshot.loading,
+    anyBandwidthLoading,
     bandwidthMbps: snapshot.result?.mbps,
     runBandwidthTest,
   }

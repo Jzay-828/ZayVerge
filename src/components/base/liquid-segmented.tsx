@@ -389,7 +389,7 @@ export function LiquidSegmented<T extends string = string>({
         : current
       const destGeo = geos[destIdx]
 
-      if (moved) {
+      if (moved || commit) {
         suppressClick = true
         clearTimeout(clickTimer)
         clickTimer = window.setTimeout(() => {
@@ -431,6 +431,23 @@ export function LiquidSegmented<T extends string = string>({
 
     const onUp = (e: PointerEvent) => finish(e, true)
     const onCancel = (e: PointerEvent) => finish(e, false)
+    const onWindowBlur = () => {
+      if (!gesture) return
+      const { releaseInteraction } = gesture
+      gesture = null
+      cancelAnimationFrame(moveFrame)
+      moveFrame = 0
+      latestMoveEvent = null
+      releaseInteraction()
+      if (geos[current]) {
+        xSpring.tune(SPRINGS.snap)
+        wSpring.tune(SPRINGS.snap)
+        xSpring.set(geos[current].centerX)
+        wSpring.set(geos[current].width)
+      }
+      liftSpring.tune(SPRINGS.settle)
+      liftSpring.set(0)
+    }
 
     const onClickCapture = (e: MouseEvent) => {
       if (suppressClick && e.detail !== 0) {
@@ -462,6 +479,7 @@ export function LiquidSegmented<T extends string = string>({
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
     window.addEventListener('pointercancel', onCancel)
+    window.addEventListener('blur', onWindowBlur)
     bar.addEventListener('click', onClickCapture, true)
 
     apiRef.current = {
@@ -497,6 +515,7 @@ export function LiquidSegmented<T extends string = string>({
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onCancel)
+      window.removeEventListener('blur', onWindowBlur)
       bar.removeEventListener('click', onClickCapture, true)
       delete bar.dataset.lifted
       contents.forEach((c) => {

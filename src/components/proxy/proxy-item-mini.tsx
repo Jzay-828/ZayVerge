@@ -46,8 +46,12 @@ export const ProxyItemMini = (props: Props) => {
     member,
     group.name,
   )
-  const { bandwidthLoading, bandwidthMbps, runBandwidthTest } =
-    useProxyBandwidth(name)
+  const {
+    bandwidthLoading,
+    anyBandwidthLoading,
+    bandwidthMbps,
+    runBandwidthTest,
+  } = useProxyBandwidth(name)
   const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(
     null,
   )
@@ -78,7 +82,7 @@ export const ProxyItemMini = (props: Props) => {
         },
         ({ palette: { mode, primary } }) => {
           const bgcolor = mode === 'light' ? '#ffffff' : '#24252f'
-          const showDelay = delayValue > 0
+          const showDelay = delayValue >= 0
           const selectColor = mode === 'light' ? primary.main : primary.light
 
           return {
@@ -278,7 +282,7 @@ export const ProxyItemMini = (props: Props) => {
       <ProxyNodeMenu
         anchorPosition={menuPos}
         nodeName={name}
-        bandwidthLoading={bandwidthLoading}
+        bandwidthLoading={bandwidthLoading || anyBandwidthLoading}
         onClose={() => setMenuPos(null)}
         onTestDelay={() => void onDelay()}
         onTestBandwidth={() => void runBandwidthTest(group.name)}

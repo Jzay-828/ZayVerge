@@ -33,12 +33,12 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { BaseEmpty, BasePage, LiquidGlassButton } from '@/components/base'
+import { useClash } from '@/hooks/use-clash'
 import {
   checkMediaUnlock,
   checkMediaUnlockItem,
   checkNetworkDiagnostics,
   getUnlockItems,
-  patchClashConfig,
   type AiServiceCheck,
   type NetworkDiagnostics,
   type UnlockItem,
@@ -166,6 +166,7 @@ const maskIp = (ip?: string | null) => {
 const UnlockPage = () => {
   const { t } = useTranslation()
   const theme = useTheme()
+  const { patchClash } = useClash()
 
   const [unlockItems, setUnlockItems] = useState<UnlockItem[]>([])
   const unlockItemsRef = useRef<UnlockItem[]>([])
@@ -270,6 +271,7 @@ const UnlockPage = () => {
         })
         .catch((err) => {
           console.error('Failed to check network diagnostics:', err)
+          showNotice.error(err)
         })
         .finally(() => {
           setIsCheckingDiag(false)
@@ -287,7 +289,8 @@ const UnlockPage = () => {
       showNotice.error('tests.unlock.page.messages.detectionTimeout', err)
       console.error('Failed to check media unlock:', err)
     } finally {
-      setLoadingItems([])
+      const checkedNames = new Set(unlockItemsRef.current.map((item) => item.name))
+      setLoadingItems((prev) => prev.filter((name) => !checkedNames.has(name)))
       setIsCheckingAll(false)
       setIsCheckingDiag(false)
     }
@@ -318,13 +321,21 @@ const UnlockPage = () => {
 
   const handleDisableIpv6 = useLockFn(async () => {
     try {
-      await patchClashConfig({ ipv6: false })
+      await patchClash({ ipv6: false })
       showNotice.success('tests.unlock.page.messages.ipv6Disabled')
       await runDiagnosticsOnly()
     } catch (err: any) {
       showNotice.error(err)
     }
   })
+
+  const formatAiDetail = (detail?: string) => {
+    if (!detail) return ''
+    if (detail === 'RegionNotSupported') return '地区不支持'
+    if (detail === 'NetworkError') return '网络请求失败'
+    if (detail.startsWith('TraceFailed')) return '出口地区未识别'
+    return detail
+  }
 
   const getStatusColor = (status: string) => {
     if (status === 'Pending') return 'default'
@@ -432,7 +443,10 @@ const UnlockPage = () => {
                   flex: 1,
                 }}
               >
-                {diagnostics?.ipv6_direct_exposed ? (
+                {diagnostics &&
+                (diagnostics.ipv6_direct_exposed ||
+                  !diagnostics.exit_ip ||
+                  (aiStats.hasRun && aiStats.ok < aiStats.total)) ? (
                   <WarningAmberRounded
                     sx={{ color: theme.palette.warning.main, fontSize: 22 }}
                   />
@@ -459,7 +473,9 @@ const UnlockPage = () => {
                       ? t('tests.unlock.page.summary.runningTitle')
                       : !diagnostics
                         ? t('tests.unlock.page.summary.idleTitle')
-                        : diagnostics.ipv6_direct_exposed
+                        : diagnostics.ipv6_direct_exposed ||
+                            !diagnostics.exit_ip ||
+                            (aiStats.hasRun && aiStats.ok < aiStats.total)
                           ? t('tests.unlock.page.summary.attentionTitle')
                           : t('tests.unlock.page.summary.healthyTitle')}
                   </Typography>
@@ -523,6 +539,7 @@ const UnlockPage = () => {
                       size="small"
                       variant="outlined"
                       color="warning"
+                      disabled={isCheckingDiag || isCheckingAll}
                       onClick={handleDisableIpv6}
                       sx={{
                         borderRadius: '999px',
@@ -764,13 +781,36 @@ const UnlockPage = () => {
                     }}
                   />
 
-                  <Box sx={{ px: 1.5, py: 0.2 }}>
+                  <Box
+                    sx={{
+                      px: 1.5,
+                      py: 0.2,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 1,
+                    }}
+                  >
+                    <Typography
+                      variant="caption"
+                      noWrap
+                      sx={{
+                        fontSize: '0.7rem',
+                        color: 'var(--cv-label-2)',
+                        minWidth: 0,
+                      }}
+                    >
+                      {item.status !== 'Pending' && item.status !== 'Available'
+                        ? formatAiDetail(item.detail)
+                        : ''}
+                    </Typography>
                     <Typography
                       variant="caption"
                       sx={{
                         display: 'block',
                         fontSize: '0.7rem',
                         textAlign: 'right',
+                        flexShrink: 0,
                       }}
                     >
                       {item.check_time || '-- --'}

@@ -598,11 +598,14 @@ const ProfileItemBase = (props: ProfileItemProps) => {
       errorNotice: false,
     })
     if (!(result.ok && result.value === true)) {
-      await profileDocument.reload()
-      return
+      if (!result.ok && 'error' in result && result.error) {
+        showNotice.error(result.error)
+      }
+      return false
     }
     onSave?.(profileDocument.savedValue, currentValue)
     profileDocument.markSaved(currentValue)
+    return true
   })
 
   const handleSaveMergeDocument = useLockFn(async () => {
@@ -613,11 +616,14 @@ const ProfileItemBase = (props: ProfileItemProps) => {
       errorNotice: false,
     })
     if (!(result.ok && result.value === true)) {
-      await mergeDocument.reload()
-      return
+      if (!result.ok && 'error' in result && result.error) {
+        showNotice.error(result.error)
+      }
+      return false
     }
     onSave?.(mergeDocument.savedValue, currentValue)
     mergeDocument.markSaved(currentValue)
+    return true
   })
 
   const handleSaveScriptDocument = useLockFn(async () => {
@@ -631,11 +637,14 @@ const ProfileItemBase = (props: ProfileItemProps) => {
       },
     )
     if (!(result.ok && result.value === true)) {
-      await scriptDocument.reload()
-      return
+      if (!result.ok && 'error' in result && result.error) {
+        showNotice.error(result.error)
+      }
+      return false
     }
     onSave?.(scriptDocument.savedValue, currentValue)
     scriptDocument.markSaved(currentValue)
+    return true
   })
 
   return (

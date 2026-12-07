@@ -229,8 +229,19 @@ pub enum DownloadEvent {
     Finished,
 }
 
+#[derive(Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateInfo {
+    pub version: String,
+    pub body: Option<String>,
+    pub date: Option<String>,
+}
+
 const MIRRORS: [&str; 2] = ["https://gh-proxy.org/", "https://ghfast.top/"];
 const LEGACY_MIRRORS: [&str; 3] = ["https://update.hwdns.net/", "https://gh-proxy.org/", "https://ghfast.top/"];
+const GITHUB_LATEST_MANIFEST: &str = "https://github.com/Jzay-828/ZayVerge/releases/latest/download/latest.json";
+/// Hard upper bound for downloaded installer bytes to prevent OOM from rogue mirrors.
+const MAX_UPDATE_BYTES: usize = 150 * 1024 * 1024;
 /// A source delivering less than 1.5 MB per 10s (~150 KB/s) is dropped for a faster source.
 const MIN_PROGRESS: u64 = 1_536 * 1024;
 const PROGRESS_WINDOW: Duration = Duration::from_secs(10);
@@ -282,6 +293,11 @@ fn download_candidates(url: &tauri::Url, local_proxy: Option<&str>) -> Vec<(Stri
     list
 }
 
+enum DownloadAttemptError {
+    SlowOrTransient(anyhow::Error),
+    Permanent(anyhow::Error),
+}
+
 /// Tries every source with a fast throughput floor (150 KB/s over 10s), then a stall-only pass,
 /// verifying the Ed25519 signature before accepting any downloaded bytes.
 async fn download(
@@ -292,9 +308,13 @@ async fn download(
     let local_proxy = local_proxy_url().await;
     let candidates = download_candidates(&update.download_url, local_proxy.as_deref());
     let mut last_error = None;
+    let mut skipped_permanent = vec![false; candidates.len()];
 
     for floor in [MIN_PROGRESS, 1] {
-        for (url, proxy) in &candidates {
+        for (idx, (url, proxy)) in candidates.iter().enumerate() {
+            if skipped_permanent[idx] {
+                continue;
+            }
             logging!(
                 info,
                 Type::System,
@@ -307,7 +327,12 @@ async fn download(
                     on_event(DownloadEvent::Finished);
                     return Ok(bytes);
                 }
-                Err(e) => {
+                Err(DownloadAttemptError::Permanent(e)) => {
+                    logging!(warn, Type::System, "Update download from {url} permanently failed: {e:#}");
+                    skipped_permanent[idx] = true;
+                    last_error = Some(e);
+                }
+                Err(DownloadAttemptError::SlowOrTransient(e)) => {
                     logging!(warn, Type::System, "Update download from {url} failed: {e:#}");
                     last_error = Some(e);
                 }
@@ -324,34 +349,52 @@ async fn download_from(
     proxy_url: Option<&str>,
     floor: u64,
     on_event: &(impl Fn(DownloadEvent) + Sync),
-) -> Result<Vec<u8>> {
+) -> std::result::Result<Vec<u8>, DownloadAttemptError> {
     let mut builder = reqwest::Client::builder()
         .use_rustls_tls()
         .no_gzip()
         .tcp_nodelay(true)
-        .user_agent("ZayVerge-Updater/1.1")
+        .user_agent("ZayVerge-Updater/1.2")
         .connect_timeout(Duration::from_secs(6));
 
     builder = match proxy_url {
-        Some(p) => builder.proxy(reqwest::Proxy::all(p).context("invalid local updater proxy")?),
+        Some(p) => builder.proxy(
+            reqwest::Proxy::all(p)
+                .context("invalid local updater proxy")
+                .map_err(DownloadAttemptError::Permanent)?,
+        ),
         None => builder.no_proxy(),
     };
 
-    let client = builder.build().context("failed to build updater HTTP client")?;
+    let client = builder
+        .build()
+        .context("failed to build updater HTTP client")
+        .map_err(DownloadAttemptError::Permanent)?;
     let resp = tokio::time::timeout(Duration::from_secs(12), client.get(url).send())
         .await
-        .context("timed out waiting for response headers")??;
+        .context("timed out waiting for response headers")
+        .map_err(DownloadAttemptError::SlowOrTransient)?
+        .map_err(|e| DownloadAttemptError::SlowOrTransient(e.into()))?;
 
-    anyhow::ensure!(
-        resp.status().is_success(),
-        "unexpected HTTP status {}",
-        resp.status().as_u16()
-    );
+    let status = resp.status();
+    if !status.is_success() {
+        let err = anyhow::anyhow!("unexpected HTTP status {}", status.as_u16());
+        return Err(if status.is_client_error() && status.as_u16() != 429 && status.as_u16() != 408 {
+            DownloadAttemptError::Permanent(err)
+        } else {
+            DownloadAttemptError::SlowOrTransient(err)
+        });
+    }
 
     let content_length = resp.content_length();
+    if content_length.is_some_and(|len| len as usize > MAX_UPDATE_BYTES) {
+        return Err(DownloadAttemptError::Permanent(anyhow::anyhow!(
+            "update payload exceeds safety limit ({MAX_UPDATE_BYTES} bytes)"
+        )));
+    }
     on_event(DownloadEvent::Started { content_length });
 
-    let mut bytes = Vec::with_capacity(content_length.unwrap_or(0).min(128 * 1024 * 1024) as usize);
+    let mut bytes = Vec::with_capacity(content_length.unwrap_or(0).min(MAX_UPDATE_BYTES as u64) as usize);
     let received = AtomicU64::new(0);
     let mut stream = resp.bytes_stream();
 
@@ -359,6 +402,9 @@ async fn download_from(
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.context("stream read error")?;
             let len = chunk.len();
+            if bytes.len().saturating_add(len) > MAX_UPDATE_BYTES {
+                anyhow::bail!("update stream exceeded safety limit ({MAX_UPDATE_BYTES} bytes)");
+            }
             bytes.extend_from_slice(&chunk);
             received.fetch_add(len as u64, Ordering::Relaxed);
             on_event(DownloadEvent::Progress { chunk_length: len });
@@ -371,19 +417,25 @@ async fn download_from(
     loop {
         tokio::select! {
             result = &mut fetch => {
-                result?;
+                result.map_err(DownloadAttemptError::SlowOrTransient)?;
                 break;
             }
             () = tokio::time::sleep(PROGRESS_WINDOW) => {
                 let total = received.load(Ordering::Relaxed);
-                anyhow::ensure!(total - seen >= floor, "only {} bytes in {PROGRESS_WINDOW:?}", total - seen);
+                if total - seen < floor {
+                    return Err(DownloadAttemptError::SlowOrTransient(anyhow::anyhow!(
+                        "only {} bytes in {PROGRESS_WINDOW:?}",
+                        total - seen
+                    )));
+                }
                 seen = total;
             }
         }
     }
 
     verify_signature(app_handle, &bytes, &update.signature, &update.version)
-        .context("downloaded installer failed signature verification")?;
+        .context("downloaded installer failed signature verification")
+        .map_err(DownloadAttemptError::Permanent)?;
 
     Ok(bytes)
 }
@@ -393,6 +445,7 @@ impl SilentUpdater {
         app_handle: &tauri::AppHandle,
         verge_lang: Option<&str>,
         proxy_url: Option<&str>,
+        endpoints: Option<Vec<tauri::Url>>,
     ) -> Result<tauri_plugin_updater::UpdaterBuilder> {
         let mut updater_builder = app_handle.updater_builder();
         #[cfg(target_os = "windows")]
@@ -407,29 +460,64 @@ impl SilentUpdater {
         {
             updater_builder = updater_builder.proxy(parsed);
         }
+        if let Some(urls) = endpoints
+            && !urls.is_empty()
+        {
+            updater_builder = updater_builder.endpoints(urls)?;
+        }
         Ok(updater_builder)
     }
 
-    /// Checks the server (preferring local Clash proxy when available, falling back to direct);
-    /// Windows receives `/LANG` to suppress the NSIS language dialog.
+    /// Checks the server: when local Clash proxy is listening, hits GitHub directly via proxy
+    /// (avoiding routing through overseas proxy back into domestic mirrors); otherwise tries
+    /// domestic mirrors then direct GitHub with explicit timeouts.
     async fn check(app_handle: &tauri::AppHandle) -> Result<Option<Update>> {
         let verge_lang = Config::verge().await.latest_arc().language.clone();
+        let github_url = tauri::Url::parse(GITHUB_LATEST_MANIFEST).ok();
+
         if let Some(proxy) = local_proxy_url().await
-            && let Ok(builder) = Self::build_updater_builder(app_handle, verge_lang.as_deref(), Some(&proxy))
+            && let Some(gh) = github_url.clone()
+            && let Ok(builder) = Self::build_updater_builder(app_handle, verge_lang.as_deref(), Some(&proxy), Some(vec![gh]))
             && let Ok(updater) = builder.build()
         {
-            match tokio::time::timeout(Duration::from_secs(12), updater.check()).await {
+            match tokio::time::timeout(Duration::from_secs(10), updater.check()).await {
                 Ok(Ok(result)) => return Ok(result),
                 Ok(Err(e)) => {
-                    logging!(warn, Type::System, "Updater check via local proxy failed, falling back to direct: {e}");
+                    logging!(warn, Type::System, "Updater check via local proxy failed, falling back to mirrors: {e}");
                 }
                 Err(_) => {
-                    logging!(warn, Type::System, "Updater check via local proxy timed out, falling back to direct");
+                    logging!(warn, Type::System, "Updater check via local proxy timed out, falling back to mirrors");
                 }
             }
         }
-        let updater = Self::build_updater_builder(app_handle, verge_lang.as_deref(), None)?.build()?;
-        Ok(updater.check().await?)
+
+        let mut direct_endpoints: Vec<tauri::Url> = MIRRORS
+            .iter()
+            .filter_map(|m| tauri::Url::parse(&format!("{m}{GITHUB_LATEST_MANIFEST}")).ok())
+            .collect();
+        if let Some(gh) = github_url {
+            direct_endpoints.push(gh);
+        }
+        let updater = Self::build_updater_builder(
+            app_handle,
+            verge_lang.as_deref(),
+            None,
+            Some(direct_endpoints),
+        )?
+        .build()?;
+        let result = tokio::time::timeout(Duration::from_secs(15), updater.check())
+            .await
+            .context("timed out checking for updates")??;
+        Ok(result)
+    }
+
+    pub async fn check_update_info(&self, app_handle: &tauri::AppHandle) -> Result<Option<AppUpdateInfo>> {
+        let update = Self::check(app_handle).await?;
+        Ok(update.map(|u| AppUpdateInfo {
+            version: u.version,
+            body: u.body,
+            date: u.date.map(|d| d.to_string()),
+        }))
     }
 
     async fn install(update: Update, bytes: Vec<u8>) -> Result<()> {
@@ -540,7 +628,9 @@ impl SilentUpdater {
         on_event: impl Fn(DownloadEvent) + Sync,
     ) -> Result<bool> {
         let cancel = CancellationToken::new();
-        *self.manual_cancel.lock() = Some(cancel.clone());
+        if let Some(prev) = self.manual_cancel.lock().replace(cancel.clone()) {
+            prev.cancel();
+        }
         let prepared = tokio::select! {
             prepared = Self::prepare_install(app_handle, version, on_event) => Some(prepared),
             () = cancel.cancelled() => None,
@@ -554,7 +644,9 @@ impl SilentUpdater {
         };
 
         logging!(info, Type::System, "Installing update v{version}...");
-        Self::install(update, bytes).await?;
+        tokio::time::timeout(Duration::from_secs(45), Self::install(update, bytes))
+            .await
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("install timed out (45s)")))?;
         Self::delete_cache();
         Ok(true)
     }
@@ -643,6 +735,10 @@ impl SilentUpdater {
             }
         };
 
+        let safe_version: String = version
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+            .collect();
         let js = format!(
             r#"
             document.documentElement.innerHTML = `
@@ -670,7 +766,7 @@ impl SilentUpdater {
                 <polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
               </svg>
               <div class="title">Installing Update...</div>
-              <div class="sub">v{version}</div>
+              <div class="sub">v{safe_version}</div>
               <div class="bar"><div class="fill"></div></div>
             </body>`;
             "#
