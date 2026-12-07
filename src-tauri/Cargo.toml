@@ -1,6 +1,6 @@
 [package]
 name = "clash-verge"
-version = "1.2.0"
+version = "1.2.1"
 description = "ZayVerge"
 authors = ["枝安忆"]
 license = "GPL-3.0-only"

@@ -245,6 +245,11 @@ const MAX_UPDATE_BYTES: usize = 150 * 1024 * 1024;
 /// A source delivering less than 1.5 MB per 10s (~150 KB/s) is dropped for a faster source.
 const MIN_PROGRESS: u64 = 1_536 * 1024;
 const PROGRESS_WINDOW: Duration = Duration::from_secs(10);
+/// Multi-connection HTTP Range download parameters (6 independent TCP streams, 2 MiB work-stealing chunks).
+const PARALLEL_WORKERS: usize = 6;
+const RANGE_CHUNK_SIZE: usize = 2 * 1024 * 1024;
+const MIN_PARALLEL_BYTES: usize = 4 * 1024 * 1024;
+const PROBE_BYTES: usize = 65_536;
 
 async fn local_proxy_url() -> Option<String> {
     let port = crate::config::MixedPort::effective().await;
@@ -293,69 +298,26 @@ fn download_candidates(url: &tauri::Url, local_proxy: Option<&str>) -> Vec<(Stri
     list
 }
 
-enum DownloadAttemptError {
-    SlowOrTransient(anyhow::Error),
-    Permanent(anyhow::Error),
-}
-
-/// Tries every source with a fast throughput floor (150 KB/s over 10s), then a stall-only pass,
-/// verifying the Ed25519 signature before accepting any downloaded bytes.
-async fn download(
-    app_handle: &tauri::AppHandle,
-    update: &Update,
-    on_event: impl Fn(DownloadEvent) + Sync,
-) -> Result<Vec<u8>> {
-    let local_proxy = local_proxy_url().await;
-    let candidates = download_candidates(&update.download_url, local_proxy.as_deref());
-    let mut last_error = None;
-    let mut skipped_permanent = vec![false; candidates.len()];
-
-    for floor in [MIN_PROGRESS, 1] {
-        for (idx, (url, proxy)) in candidates.iter().enumerate() {
-            if skipped_permanent[idx] {
-                continue;
-            }
-            logging!(
-                info,
-                Type::System,
-                "Downloading update v{} from {url} (proxy={})",
-                update.version,
-                proxy.as_deref().unwrap_or("direct")
-            );
-            match download_from(app_handle, update, url, proxy.as_deref(), floor, &on_event).await {
-                Ok(bytes) => {
-                    on_event(DownloadEvent::Finished);
-                    return Ok(bytes);
-                }
-                Err(DownloadAttemptError::Permanent(e)) => {
-                    logging!(warn, Type::System, "Update download from {url} permanently failed: {e:#}");
-                    skipped_permanent[idx] = true;
-                    last_error = Some(e);
-                }
-                Err(DownloadAttemptError::SlowOrTransient(e)) => {
-                    logging!(warn, Type::System, "Update download from {url} failed: {e:#}");
-                    last_error = Some(e);
-                }
-            }
-        }
+fn parse_content_range_total(header_value: &str) -> Option<usize> {
+    let total_str = header_value.trim().rsplit('/').next()?.trim();
+    if total_str == "*" {
+        return None;
     }
-    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("no update download source")))
+    total_str.parse::<usize>().ok().filter(|&n| n > 0)
 }
 
-async fn download_from(
-    app_handle: &tauri::AppHandle,
-    update: &Update,
-    url: &str,
-    proxy_url: Option<&str>,
-    floor: u64,
-    on_event: &(impl Fn(DownloadEvent) + Sync),
-) -> std::result::Result<Vec<u8>, DownloadAttemptError> {
+fn build_updater_http_client(proxy_url: Option<&str>, http1_only: bool) -> std::result::Result<reqwest::Client, DownloadAttemptError> {
     let mut builder = reqwest::Client::builder()
         .use_rustls_tls()
         .no_gzip()
         .tcp_nodelay(true)
+        .pool_max_idle_per_host(PARALLEL_WORKERS + 2)
         .user_agent("ZayVerge-Updater/1.2")
         .connect_timeout(Duration::from_secs(6));
+
+    if http1_only {
+        builder = builder.http1_only();
+    }
 
     builder = match proxy_url {
         Some(p) => builder.proxy(
@@ -366,10 +328,417 @@ async fn download_from(
         None => builder.no_proxy(),
     };
 
-    let client = builder
+    builder
         .build()
         .context("failed to build updater HTTP client")
+        .map_err(DownloadAttemptError::Permanent)
+}
+
+struct ProbeResult {
+    idx: usize,
+    resolved_url: String,
+    total_len: Option<usize>,
+    supports_range: bool,
+    bytes_per_sec: f64,
+}
+
+async fn probe_candidate(idx: usize, url: &str, proxy_url: Option<&str>) -> Option<ProbeResult> {
+    let client = build_updater_http_client(proxy_url, true).ok()?;
+    let started = std::time::Instant::now();
+    let resp = tokio::time::timeout(
+        Duration::from_secs(4),
+        client
+            .get(url)
+            .header(reqwest::header::RANGE, format!("bytes=0-{}", PROBE_BYTES - 1))
+            .send(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+
+    let status = resp.status();
+    if status != reqwest::StatusCode::PARTIAL_CONTENT && !status.is_success() {
+        return None;
+    }
+
+    let resolved_url = resp.url().to_string();
+    let supports_range = status == reqwest::StatusCode::PARTIAL_CONTENT;
+    let total_len = if supports_range {
+        resp.headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_content_range_total)
+    } else {
+        resp.content_length().map(|n| n as usize)
+    };
+
+    if total_len.is_some_and(|n| n > MAX_UPDATE_BYTES) {
+        return None;
+    }
+
+    // Read up to 64 KB to measure real throughput rather than just TCP/header latency.
+    let mut read_bytes: usize = 0;
+    let mut stream = resp.bytes_stream();
+    let _ = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(Ok(chunk)) = stream.next().await {
+            read_bytes = read_bytes.saturating_add(chunk.len());
+            if read_bytes >= PROBE_BYTES {
+                break;
+            }
+        }
+    })
+    .await;
+
+    if read_bytes < 4096 {
+        return None;
+    }
+
+    let elapsed = started.elapsed().as_secs_f64().max(0.05);
+    Some(ProbeResult {
+        idx,
+        resolved_url,
+        total_len,
+        supports_range,
+        bytes_per_sec: (read_bytes as f64) / elapsed,
+    })
+}
+
+enum DownloadAttemptError {
+    SlowOrTransient(anyhow::Error),
+    Permanent(anyhow::Error),
+}
+
+/// Races all update sources concurrently (64 KB Range probe), orders them by real throughput,
+/// then downloads using 6 parallel HTTP/1.1 Range work-stealing workers (falling back to single-stream
+/// if Range is unsupported), and verifies the Ed25519 signature before accepting any bytes.
+async fn download(
+    app_handle: &tauri::AppHandle,
+    update: &Update,
+    on_event: impl Fn(DownloadEvent) + Sync,
+) -> Result<Vec<u8>> {
+    let local_proxy = local_proxy_url().await;
+    let raw_candidates = download_candidates(&update.download_url, local_proxy.as_deref());
+
+    // Concurrently probe all candidates (<= 7s wall clock) to pick the fastest live source first.
+    let probe_futs = raw_candidates
+        .iter()
+        .enumerate()
+        .map(|(idx, (url, proxy))| probe_candidate(idx, url, proxy.as_deref()));
+    let mut probes: Vec<ProbeResult> = futures::future::join_all(probe_futs)
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
+
+    probes.sort_by(|a, b| {
+        // Slightly prefer Range-capable sources when speeds are close, otherwise fastest wins.
+        let score = |p: &ProbeResult| p.bytes_per_sec * if p.supports_range { 1.35 } else { 1.0 };
+        score(b)
+            .partial_cmp(&score(a))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    // Build ordered attempt list: probed winners first (with resolved final URL), then unprobed fallbacks.
+    struct RankedCandidate {
+        url: String,
+        proxy: Option<String>,
+        total_len: Option<usize>,
+        supports_range: bool,
+    }
+
+    let mut ranked: Vec<RankedCandidate> = Vec::with_capacity(raw_candidates.len());
+    let mut probed_indices = std::collections::HashSet::new();
+    for p in probes {
+        probed_indices.insert(p.idx);
+        let (_, proxy) = &raw_candidates[p.idx];
+        logging!(
+            info,
+            Type::System,
+            "Update source probe: idx={} range={} speed={:.1} KB/s (proxy={})",
+            p.idx,
+            p.supports_range,
+            p.bytes_per_sec / 1024.0,
+            proxy.as_deref().unwrap_or("direct")
+        );
+        ranked.push(RankedCandidate {
+            url: p.resolved_url,
+            proxy: proxy.clone(),
+            total_len: p.total_len,
+            supports_range: p.supports_range,
+        });
+    }
+    for (idx, (url, proxy)) in raw_candidates.into_iter().enumerate() {
+        if !probed_indices.contains(&idx) {
+            ranked.push(RankedCandidate {
+                url,
+                proxy,
+                total_len: None,
+                supports_range: false,
+            });
+        }
+    }
+
+    let mut last_error = None;
+    let mut skipped_permanent = vec![false; ranked.len()];
+
+    for floor in [MIN_PROGRESS, 1] {
+        for (idx, cand) in ranked.iter().enumerate() {
+            if skipped_permanent[idx] {
+                continue;
+            }
+            logging!(
+                info,
+                Type::System,
+                "Downloading update v{} from {} (proxy={}, parallel={})",
+                update.version,
+                cand.url,
+                cand.proxy.as_deref().unwrap_or("direct"),
+                cand.supports_range && cand.total_len.is_some_and(|n| n >= MIN_PARALLEL_BYTES)
+            );
+
+            let res = if cand.supports_range
+                && let Some(total_len) = cand.total_len
+                && total_len >= MIN_PARALLEL_BYTES
+            {
+                download_ranged(
+                    app_handle,
+                    update,
+                    &cand.url,
+                    cand.proxy.as_deref(),
+                    total_len,
+                    floor,
+                    &on_event,
+                )
+                .await
+            } else {
+                download_single_stream(app_handle, update, &cand.url, cand.proxy.as_deref(), floor, &on_event).await
+            };
+
+            match res {
+                Ok(bytes) => {
+                    on_event(DownloadEvent::Finished);
+                    return Ok(bytes);
+                }
+                Err(DownloadAttemptError::Permanent(e)) => {
+                    logging!(
+                        warn,
+                        Type::System,
+                        "Update download from {} permanently failed: {e:#}",
+                        cand.url
+                    );
+                    skipped_permanent[idx] = true;
+                    last_error = Some(e);
+                }
+                Err(DownloadAttemptError::SlowOrTransient(e)) => {
+                    logging!(warn, Type::System, "Update download from {} failed: {e:#}", cand.url);
+                    last_error = Some(e);
+                }
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("no update download source")))
+}
+
+async fn download_ranged(
+    app_handle: &tauri::AppHandle,
+    update: &Update,
+    url: &str,
+    proxy_url: Option<&str>,
+    total_len: usize,
+    floor: u64,
+    on_event: &(impl Fn(DownloadEvent) + Sync),
+) -> std::result::Result<Vec<u8>, DownloadAttemptError> {
+    if total_len > MAX_UPDATE_BYTES {
+        return Err(DownloadAttemptError::Permanent(anyhow::anyhow!(
+            "update payload exceeds safety limit ({MAX_UPDATE_BYTES} bytes)"
+        )));
+    }
+
+    let client = build_updater_http_client(proxy_url, true)?;
+    on_event(DownloadEvent::Started {
+        content_length: Some(total_len as u64),
+    });
+
+    let chunk_count = total_len.div_ceil(RANGE_CHUNK_SIZE);
+    let next_chunk = std::sync::atomic::AtomicUsize::new(0);
+    let received = AtomicU64::new(0);
+    let chunks_out: Mutex<Vec<Option<Vec<u8>>>> = Mutex::new(vec![None; chunk_count]);
+    let worker_count = PARALLEL_WORKERS.min(chunk_count).max(1);
+
+    {
+        let workers_fut = async {
+            let mut futs = Vec::with_capacity(worker_count);
+            for _ in 0..worker_count {
+                let client = client.clone();
+                let next_chunk_ref = &next_chunk;
+                let received_ref = &received;
+                let chunks_out_ref = &chunks_out;
+                futs.push(async move {
+                    loop {
+                        let chunk_idx = next_chunk_ref.fetch_add(1, Ordering::Relaxed);
+                        if chunk_idx >= chunk_count {
+                            return Ok::<(), DownloadAttemptError>(());
+                        }
+                        let start = chunk_idx * RANGE_CHUNK_SIZE;
+                        let end = (start + RANGE_CHUNK_SIZE - 1).min(total_len - 1);
+                        let expected_len = end - start + 1;
+
+                        let mut last_chunk_err: Option<DownloadAttemptError> = None;
+                        let mut reported_for_chunk: usize = 0;
+
+                        for attempt in 0..3 {
+                            let resp_res = tokio::time::timeout(
+                                Duration::from_secs(10),
+                                client
+                                    .get(url)
+                                    .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
+                                    .send(),
+                            )
+                            .await;
+
+                            let resp = match resp_res {
+                                Ok(Ok(r)) => r,
+                                Ok(Err(e)) => {
+                                    last_chunk_err = Some(DownloadAttemptError::SlowOrTransient(e.into()));
+                                    tokio::time::sleep(Duration::from_millis(250 * (attempt + 1))).await;
+                                    continue;
+                                }
+                                Err(_) => {
+                                    last_chunk_err = Some(DownloadAttemptError::SlowOrTransient(anyhow::anyhow!(
+                                        "chunk {chunk_idx} header timeout"
+                                    )));
+                                    continue;
+                                }
+                            };
+
+                            let status = resp.status();
+                            if status != reqwest::StatusCode::PARTIAL_CONTENT {
+                                let err = anyhow::anyhow!("chunk {chunk_idx} unexpected HTTP status {}", status.as_u16());
+                                if status.is_client_error() && status.as_u16() != 429 && status.as_u16() != 408 {
+                                    return Err(DownloadAttemptError::Permanent(err));
+                                }
+                                last_chunk_err = Some(DownloadAttemptError::SlowOrTransient(err));
+                                tokio::time::sleep(Duration::from_millis(300 * (attempt + 1))).await;
+                                continue;
+                            }
+
+                            let mut buf = Vec::with_capacity(expected_len);
+                            let mut stream = resp.bytes_stream();
+                            let mut read_ok = true;
+
+                            loop {
+                                match tokio::time::timeout(Duration::from_secs(15), stream.next()).await {
+                                    Ok(Some(Ok(part))) => {
+                                        if buf.len().saturating_add(part.len()) > expected_len {
+                                            last_chunk_err = Some(DownloadAttemptError::SlowOrTransient(anyhow::anyhow!(
+                                                "chunk {chunk_idx} exceeded expected length"
+                                            )));
+                                            read_ok = false;
+                                            break;
+                                        }
+                                        buf.extend_from_slice(&part);
+                                        // Avoid double-counting progress bytes across retries.
+                                        if buf.len() > reported_for_chunk {
+                                            let delta = buf.len() - reported_for_chunk;
+                                            reported_for_chunk = buf.len();
+                                            received_ref.fetch_add(delta as u64, Ordering::Relaxed);
+                                            on_event(DownloadEvent::Progress { chunk_length: delta });
+                                        }
+                                    }
+                                    Ok(Some(Err(e))) => {
+                                        last_chunk_err = Some(DownloadAttemptError::SlowOrTransient(e.into()));
+                                        read_ok = false;
+                                        break;
+                                    }
+                                    Ok(None) => break,
+                                    Err(_) => {
+                                        last_chunk_err = Some(DownloadAttemptError::SlowOrTransient(anyhow::anyhow!(
+                                            "chunk {chunk_idx} stream stalled"
+                                        )));
+                                        read_ok = false;
+                                        break;
+                                    }
+                                }
+                            }
+
+                            if read_ok && buf.len() == expected_len {
+                                chunks_out_ref.lock()[chunk_idx] = Some(buf);
+                                last_chunk_err = None;
+                                break;
+                            }
+                            if read_ok && buf.len() != expected_len {
+                                last_chunk_err = Some(DownloadAttemptError::SlowOrTransient(anyhow::anyhow!(
+                                    "chunk {chunk_idx} truncated ({}/{expected_len} bytes)",
+                                    buf.len()
+                                )));
+                            }
+                            tokio::time::sleep(Duration::from_millis(250 * (attempt + 1))).await;
+                        }
+
+                        if let Some(err) = last_chunk_err {
+                            return Err(err);
+                        }
+                    }
+                });
+            }
+            futures::future::try_join_all(futs).await?;
+            Ok::<(), DownloadAttemptError>(())
+        };
+
+        tokio::pin!(workers_fut);
+        let mut seen = 0;
+        loop {
+            tokio::select! {
+                result = &mut workers_fut => {
+                    result?;
+                    break;
+                }
+                () = tokio::time::sleep(PROGRESS_WINDOW) => {
+                    let total = received.load(Ordering::Relaxed);
+                    if total - seen < floor {
+                        return Err(DownloadAttemptError::SlowOrTransient(anyhow::anyhow!(
+                            "only {} bytes in {PROGRESS_WINDOW:?}",
+                            total - seen
+                        )));
+                    }
+                    seen = total;
+                }
+            }
+        }
+    }
+
+    let mut bytes = Vec::with_capacity(total_len);
+    for (idx, chunk) in chunks_out.into_inner().into_iter().enumerate() {
+        let Some(chunk) = chunk else {
+            return Err(DownloadAttemptError::SlowOrTransient(anyhow::anyhow!(
+                "missing chunk {idx} after parallel download"
+            )));
+        };
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.len() != total_len {
+        return Err(DownloadAttemptError::SlowOrTransient(anyhow::anyhow!(
+            "assembled payload length mismatch ({}/{total_len})",
+            bytes.len()
+        )));
+    }
+
+    verify_signature(app_handle, &bytes, &update.signature, &update.version)
+        .context("downloaded installer failed signature verification")
         .map_err(DownloadAttemptError::Permanent)?;
+
+    Ok(bytes)
+}
+
+async fn download_single_stream(
+    app_handle: &tauri::AppHandle,
+    update: &Update,
+    url: &str,
+    proxy_url: Option<&str>,
+    floor: u64,
+    on_event: &(impl Fn(DownloadEvent) + Sync),
+) -> std::result::Result<Vec<u8>, DownloadAttemptError> {
+    let client = build_updater_http_client(proxy_url, false)?;
     let resp = tokio::time::timeout(Duration::from_secs(12), client.get(url).send())
         .await
         .context("timed out waiting for response headers")
