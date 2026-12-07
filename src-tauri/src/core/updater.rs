@@ -242,8 +242,13 @@ const LEGACY_MIRRORS: [&str; 3] = ["https://update.hwdns.net/", "https://gh-prox
 const GITHUB_LATEST_MANIFEST: &str = "https://github.com/Jzay-828/ZayVerge/releases/latest/download/latest.json";
 /// Hard upper bound for downloaded installer bytes to prevent OOM from rogue mirrors.
 const MAX_UPDATE_BYTES: usize = 150 * 1024 * 1024;
-/// A source delivering less than 1.5 MB per 10s (~150 KB/s) is dropped for a faster source.
-const MIN_PROGRESS: u64 = 1_536 * 1024;
+/// Only abort an early-stage download (< 15% complete and > 4 MiB left) when another source is
+/// available and throughput is below 300 KiB / 10s (~30 KB/s). Once past early startup or in
+/// the tail chunks, any non-zero progress keeps going so finished progress is never discarded.
+const EARLY_SLOW_FLOOR: u64 = 300 * 1024;
+const EARLY_SLOW_CUTOFF_PCT: usize = 15;
+const TAIL_PROTECT_REMAINING_BYTES: usize = 4 * 1024 * 1024;
+const MAX_CONSECUTIVE_ZERO_WINDOWS: u32 = 2;
 const PROGRESS_WINDOW: Duration = Duration::from_secs(10);
 /// Multi-connection HTTP Range download parameters (6 independent TCP streams, 2 MiB work-stealing chunks).
 const PARALLEL_WORKERS: usize = 6;
@@ -404,13 +409,132 @@ async fn probe_candidate(idx: usize, url: &str, proxy_url: Option<&str>) -> Opti
 }
 
 enum DownloadAttemptError {
+    EarlySlow(anyhow::Error),
     SlowOrTransient(anyhow::Error),
     Permanent(anyhow::Error),
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ProgressDecision {
+    Continue,
+    AbortStalled,
+    AbortEarlySlow,
+}
+
+/// Evaluates one `PROGRESS_WINDOW` (10s) tick without ever discarding mid-download or tail-chunk progress.
+const fn evaluate_progress_window(
+    delta_bytes: u64,
+    total_downloaded: u64,
+    total_len: Option<usize>,
+    allow_early_slow_abort: bool,
+    consecutive_zero_windows: &mut u32,
+) -> ProgressDecision {
+    if delta_bytes == 0 {
+        *consecutive_zero_windows = consecutive_zero_windows.saturating_add(1);
+        if *consecutive_zero_windows >= MAX_CONSECUTIVE_ZERO_WINDOWS {
+            return ProgressDecision::AbortStalled;
+        }
+        return ProgressDecision::Continue;
+    }
+
+    *consecutive_zero_windows = 0;
+
+    if !allow_early_slow_abort || delta_bytes >= EARLY_SLOW_FLOOR {
+        return ProgressDecision::Continue;
+    }
+
+    match total_len {
+        Some(len) if len > 0 => {
+            let downloaded = total_downloaded as usize;
+            let remaining = len.saturating_sub(downloaded);
+            let early_stage = downloaded.saturating_mul(100) < len.saturating_mul(EARLY_SLOW_CUTOFF_PCT);
+            if early_stage && remaining > TAIL_PROTECT_REMAINING_BYTES {
+                ProgressDecision::AbortEarlySlow
+            } else {
+                ProgressDecision::Continue
+            }
+        }
+        _ => {
+            // Unknown total length: only early-abort within the first 4 MiB.
+            if total_downloaded < TAIL_PROTECT_REMAINING_BYTES as u64 {
+                ProgressDecision::AbortEarlySlow
+            } else {
+                ProgressDecision::Continue
+            }
+        }
+    }
+}
+
+/// Shared 2 MiB chunk state reused across Range-capable failover sources so progress never resets to 0%.
+struct SharedChunkState {
+    total_len: usize,
+    chunk_count: usize,
+    chunks: Mutex<Vec<Option<Vec<u8>>>>,
+    reported_per_chunk: Mutex<Vec<usize>>,
+    total_reported: AtomicU64,
+    started_emitted: AtomicBool,
+}
+
+impl SharedChunkState {
+    fn new(total_len: usize) -> Self {
+        let chunk_count = total_len.div_ceil(RANGE_CHUNK_SIZE);
+        Self {
+            total_len,
+            chunk_count,
+            chunks: Mutex::new(vec![None; chunk_count]),
+            reported_per_chunk: Mutex::new(vec![0; chunk_count]),
+            total_reported: AtomicU64::new(0),
+            started_emitted: AtomicBool::new(false),
+        }
+    }
+
+    fn is_chunk_done(&self, idx: usize) -> bool {
+        self.chunks.lock()[idx].is_some()
+    }
+
+    fn store_chunk(&self, idx: usize, data: Vec<u8>) {
+        self.chunks.lock()[idx] = Some(data);
+    }
+
+    fn report_chunk_progress(&self, idx: usize, current_chunk_bytes: usize) -> usize {
+        let mut reported = self.reported_per_chunk.lock();
+        if current_chunk_bytes > reported[idx] {
+            let delta = current_chunk_bytes - reported[idx];
+            reported[idx] = current_chunk_bytes;
+            self.total_reported.fetch_add(delta as u64, Ordering::Relaxed);
+            delta
+        } else {
+            0
+        }
+    }
+
+    fn total_reported_bytes(&self) -> u64 {
+        self.total_reported.load(Ordering::Relaxed)
+    }
+
+    fn completed_chunk_count(&self) -> usize {
+        self.chunks.lock().iter().filter(|c| c.is_some()).count()
+    }
+
+    fn assemble(&self) -> Option<Vec<u8>> {
+        let guard = self.chunks.lock();
+        if guard.iter().any(Option::is_none) {
+            return None;
+        }
+        let mut bytes = Vec::with_capacity(self.total_len);
+        for chunk in guard.iter() {
+            if let Some(buf) = chunk {
+                bytes.extend_from_slice(buf);
+            }
+        }
+        (bytes.len() == self.total_len).then_some(bytes)
+    }
+}
+
 /// Races all update sources concurrently (64 KB Range probe), orders them by real throughput,
-/// then downloads using 6 parallel HTTP/1.1 Range work-stealing workers (falling back to single-stream
-/// if Range is unsupported), and verifies the Ed25519 signature before accepting any bytes.
+/// then downloads using 6 parallel HTTP/1.1 Range work-stealing workers with cross-source chunk
+/// resume (falling back to single-stream if Range is unsupported), and verifies the Ed25519
+/// signature before accepting any bytes.
 async fn download(
     app_handle: &tauri::AppHandle,
     update: &Update,
@@ -438,9 +562,11 @@ async fn download(
             .unwrap_or(std::cmp::Ordering::Equal)
     });
 
-    // Build ordered attempt list: probed winners first (with resolved final URL), then unprobed fallbacks.
+    // Build ordered attempt list: probed winners first (with resolved final URL + original fallback),
+    // then unprobed fallbacks.
     struct RankedCandidate {
         url: String,
+        original_url: String,
         proxy: Option<String>,
         total_len: Option<usize>,
         supports_range: bool,
@@ -450,7 +576,7 @@ async fn download(
     let mut probed_indices = std::collections::HashSet::new();
     for p in probes {
         probed_indices.insert(p.idx);
-        let (_, proxy) = &raw_candidates[p.idx];
+        let (orig_url, proxy) = &raw_candidates[p.idx];
         logging!(
             info,
             Type::System,
@@ -462,6 +588,7 @@ async fn download(
         );
         ranked.push(RankedCandidate {
             url: p.resolved_url,
+            original_url: orig_url.clone(),
             proxy: proxy.clone(),
             total_len: p.total_len,
             supports_range: p.supports_range,
@@ -470,6 +597,7 @@ async fn download(
     for (idx, (url, proxy)) in raw_candidates.into_iter().enumerate() {
         if !probed_indices.contains(&idx) {
             ranked.push(RankedCandidate {
+                original_url: url.clone(),
                 url,
                 proxy,
                 total_len: None,
@@ -479,75 +607,187 @@ async fn download(
     }
 
     let mut last_error = None;
-    let mut skipped_permanent = vec![false; ranked.len()];
+    let mut early_slow_fallback: Option<usize> = None;
+    let mut shared_chunks: Option<SharedChunkState> = None;
 
-    for floor in [MIN_PROGRESS, 1] {
-        for (idx, cand) in ranked.iter().enumerate() {
-            if skipped_permanent[idx] {
-                continue;
+    for (idx, cand) in ranked.iter().enumerate() {
+        let has_remaining_sources = idx + 1 < ranked.len() || early_slow_fallback.is_some();
+        let use_parallel = cand.supports_range
+            && cand.total_len.is_some_and(|n| n >= MIN_PARALLEL_BYTES && n <= MAX_UPDATE_BYTES);
+
+        logging!(
+            info,
+            Type::System,
+            "Downloading update v{} from {} (proxy={}, parallel={})",
+            update.version,
+            cand.url,
+            cand.proxy.as_deref().unwrap_or("direct"),
+            use_parallel
+        );
+
+        let res = if use_parallel
+            && let Some(total_len) = cand.total_len
+        {
+            // Reuse completed chunks across mirrors/proxy when file sizes match so failover
+            // continues seamlessly from current progress instead of restarting at 0%.
+            if shared_chunks.as_ref().is_none_or(|s| s.total_len != total_len) {
+                shared_chunks = Some(SharedChunkState::new(total_len));
             }
-            logging!(
-                info,
-                Type::System,
-                "Downloading update v{} from {} (proxy={}, parallel={})",
-                update.version,
-                cand.url,
-                cand.proxy.as_deref().unwrap_or("direct"),
-                cand.supports_range && cand.total_len.is_some_and(|n| n >= MIN_PARALLEL_BYTES)
-            );
-
-            let res = if cand.supports_range
-                && let Some(total_len) = cand.total_len
-                && total_len >= MIN_PARALLEL_BYTES
-            {
+            if let Some(state) = shared_chunks.as_ref() {
                 download_ranged(
                     app_handle,
                     update,
                     &cand.url,
+                    &cand.original_url,
                     cand.proxy.as_deref(),
-                    total_len,
-                    floor,
+                    state,
+                    has_remaining_sources,
                     &on_event,
                 )
                 .await
             } else {
-                download_single_stream(app_handle, update, &cand.url, cand.proxy.as_deref(), floor, &on_event).await
-            };
+                download_single_stream(
+                    app_handle,
+                    update,
+                    &cand.original_url,
+                    cand.proxy.as_deref(),
+                    has_remaining_sources,
+                    &on_event,
+                )
+                .await
+            }
+        } else {
+            download_single_stream(
+                app_handle,
+                update,
+                &cand.original_url,
+                cand.proxy.as_deref(),
+                has_remaining_sources,
+                &on_event,
+            )
+            .await
+        };
 
-            match res {
-                Ok(bytes) => {
-                    on_event(DownloadEvent::Finished);
-                    return Ok(bytes);
+        match res {
+            Ok(bytes) => {
+                on_event(DownloadEvent::Finished);
+                return Ok(bytes);
+            }
+            Err(DownloadAttemptError::EarlySlow(e)) => {
+                logging!(
+                    warn,
+                    Type::System,
+                    "Update download from {} switched early (slow start): {e:#}",
+                    cand.url
+                );
+                if early_slow_fallback.is_none() {
+                    early_slow_fallback = Some(idx);
                 }
-                Err(DownloadAttemptError::Permanent(e)) => {
-                    logging!(
-                        warn,
-                        Type::System,
-                        "Update download from {} permanently failed: {e:#}",
-                        cand.url
-                    );
-                    skipped_permanent[idx] = true;
-                    last_error = Some(e);
+                last_error = Some(e);
+            }
+            Err(DownloadAttemptError::Permanent(e)) => {
+                logging!(
+                    warn,
+                    Type::System,
+                    "Update download from {} permanently failed: {e:#}",
+                    cand.url
+                );
+                // If signature verification failed on a mixed chunk set, discard cached chunks
+                // so the next candidate fetches a completely clean copy.
+                if e.to_string().contains("signature") {
+                    shared_chunks = None;
                 }
-                Err(DownloadAttemptError::SlowOrTransient(e)) => {
-                    logging!(warn, Type::System, "Update download from {} failed: {e:#}", cand.url);
-                    last_error = Some(e);
-                }
+                last_error = Some(e);
+            }
+            Err(DownloadAttemptError::SlowOrTransient(e)) => {
+                logging!(warn, Type::System, "Update download from {} failed: {e:#}", cand.url);
+                last_error = Some(e);
             }
         }
     }
+
+    // If every source failed except one that was only skipped early for slow start, finish with it
+    // unconditionally (no slow-speed cutoff, only 20s hard-stall detection).
+    if let Some(idx) = early_slow_fallback {
+        let cand = &ranked[idx];
+        logging!(
+            info,
+            Type::System,
+            "Completing update v{} using best available source {} without slow-start cutoff",
+            update.version,
+            cand.original_url
+        );
+        let res = if cand.supports_range
+            && let Some(total_len) = cand.total_len
+            && total_len >= MIN_PARALLEL_BYTES
+            && total_len <= MAX_UPDATE_BYTES
+        {
+            if shared_chunks.as_ref().is_none_or(|s| s.total_len != total_len) {
+                shared_chunks = Some(SharedChunkState::new(total_len));
+            }
+            if let Some(state) = shared_chunks.as_ref() {
+                download_ranged(
+                    app_handle,
+                    update,
+                    &cand.original_url,
+                    &cand.original_url,
+                    cand.proxy.as_deref(),
+                    state,
+                    false,
+                    &on_event,
+                )
+                .await
+            } else {
+                download_single_stream(
+                    app_handle,
+                    update,
+                    &cand.original_url,
+                    cand.proxy.as_deref(),
+                    false,
+                    &on_event,
+                )
+                .await
+            }
+        } else {
+            download_single_stream(
+                app_handle,
+                update,
+                &cand.original_url,
+                cand.proxy.as_deref(),
+                false,
+                &on_event,
+            )
+            .await
+        };
+
+        match res {
+            Ok(bytes) => {
+                on_event(DownloadEvent::Finished);
+                return Ok(bytes);
+            }
+            Err(DownloadAttemptError::Permanent(e)
+            | DownloadAttemptError::SlowOrTransient(e)
+            | DownloadAttemptError::EarlySlow(e)) => {
+                last_error = Some(e);
+            }
+        }
+    }
+
     Err(last_error.unwrap_or_else(|| anyhow::anyhow!("no update download source")))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn download_ranged(
     app_handle: &tauri::AppHandle,
     update: &Update,
     url: &str,
+    original_url: &str,
     proxy_url: Option<&str>,
-    total_len: usize,
-    floor: u64,
+    state: &SharedChunkState,
+    allow_early_slow_abort: bool,
     on_event: &(impl Fn(DownloadEvent) + Sync),
 ) -> std::result::Result<Vec<u8>, DownloadAttemptError> {
+    let total_len = state.total_len;
     if total_len > MAX_UPDATE_BYTES {
         return Err(DownloadAttemptError::Permanent(anyhow::anyhow!(
             "update payload exceeds safety limit ({MAX_UPDATE_BYTES} bytes)"
@@ -555,14 +795,22 @@ async fn download_ranged(
     }
 
     let client = build_updater_http_client(proxy_url, true)?;
-    on_event(DownloadEvent::Started {
-        content_length: Some(total_len as u64),
-    });
+    if !state.started_emitted.swap(true, Ordering::AcqRel) {
+        on_event(DownloadEvent::Started {
+            content_length: Some(total_len as u64),
+        });
+    } else {
+        logging!(
+            info,
+            Type::System,
+            "Resuming update download across source: {}/{} chunks already completed",
+            state.completed_chunk_count(),
+            state.chunk_count
+        );
+    }
 
-    let chunk_count = total_len.div_ceil(RANGE_CHUNK_SIZE);
+    let chunk_count = state.chunk_count;
     let next_chunk = std::sync::atomic::AtomicUsize::new(0);
-    let received = AtomicU64::new(0);
-    let chunks_out: Mutex<Vec<Option<Vec<u8>>>> = Mutex::new(vec![None; chunk_count]);
     let worker_count = PARALLEL_WORKERS.min(chunk_count).max(1);
 
     {
@@ -571,26 +819,27 @@ async fn download_ranged(
             for _ in 0..worker_count {
                 let client = client.clone();
                 let next_chunk_ref = &next_chunk;
-                let received_ref = &received;
-                let chunks_out_ref = &chunks_out;
                 futs.push(async move {
                     loop {
                         let chunk_idx = next_chunk_ref.fetch_add(1, Ordering::Relaxed);
                         if chunk_idx >= chunk_count {
                             return Ok::<(), DownloadAttemptError>(());
                         }
+                        if state.is_chunk_done(chunk_idx) {
+                            continue;
+                        }
                         let start = chunk_idx * RANGE_CHUNK_SIZE;
                         let end = (start + RANGE_CHUNK_SIZE - 1).min(total_len - 1);
                         let expected_len = end - start + 1;
 
                         let mut last_chunk_err: Option<DownloadAttemptError> = None;
-                        let mut reported_for_chunk: usize = 0;
+                        let mut active_url = url;
 
                         for attempt in 0..3 {
                             let resp_res = tokio::time::timeout(
-                                Duration::from_secs(10),
+                                Duration::from_secs(12),
                                 client
-                                    .get(url)
+                                    .get(active_url)
                                     .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
                                     .send(),
                             )
@@ -600,6 +849,7 @@ async fn download_ranged(
                                 Ok(Ok(r)) => r,
                                 Ok(Err(e)) => {
                                     last_chunk_err = Some(DownloadAttemptError::SlowOrTransient(e.into()));
+                                    active_url = original_url;
                                     tokio::time::sleep(Duration::from_millis(250 * (attempt + 1))).await;
                                     continue;
                                 }
@@ -607,12 +857,22 @@ async fn download_ranged(
                                     last_chunk_err = Some(DownloadAttemptError::SlowOrTransient(anyhow::anyhow!(
                                         "chunk {chunk_idx} header timeout"
                                     )));
+                                    active_url = original_url;
                                     continue;
                                 }
                             };
 
                             let status = resp.status();
                             if status != reqwest::StatusCode::PARTIAL_CONTENT {
+                                // Presigned CDN URLs can expire on slow networks: retry via original_url once.
+                                if active_url != original_url {
+                                    active_url = original_url;
+                                    last_chunk_err = Some(DownloadAttemptError::SlowOrTransient(anyhow::anyhow!(
+                                        "chunk {chunk_idx} resolved URL returned HTTP {}, retrying original URL",
+                                        status.as_u16()
+                                    )));
+                                    continue;
+                                }
                                 let err = anyhow::anyhow!("chunk {chunk_idx} unexpected HTTP status {}", status.as_u16());
                                 if status.is_client_error() && status.as_u16() != 429 && status.as_u16() != 408 {
                                     return Err(DownloadAttemptError::Permanent(err));
@@ -627,7 +887,7 @@ async fn download_ranged(
                             let mut read_ok = true;
 
                             loop {
-                                match tokio::time::timeout(Duration::from_secs(15), stream.next()).await {
+                                match tokio::time::timeout(Duration::from_secs(18), stream.next()).await {
                                     Ok(Some(Ok(part))) => {
                                         if buf.len().saturating_add(part.len()) > expected_len {
                                             last_chunk_err = Some(DownloadAttemptError::SlowOrTransient(anyhow::anyhow!(
@@ -637,11 +897,8 @@ async fn download_ranged(
                                             break;
                                         }
                                         buf.extend_from_slice(&part);
-                                        // Avoid double-counting progress bytes across retries.
-                                        if buf.len() > reported_for_chunk {
-                                            let delta = buf.len() - reported_for_chunk;
-                                            reported_for_chunk = buf.len();
-                                            received_ref.fetch_add(delta as u64, Ordering::Relaxed);
+                                        let delta = state.report_chunk_progress(chunk_idx, buf.len());
+                                        if delta > 0 {
                                             on_event(DownloadEvent::Progress { chunk_length: delta });
                                         }
                                     }
@@ -662,7 +919,7 @@ async fn download_ranged(
                             }
 
                             if read_ok && buf.len() == expected_len {
-                                chunks_out_ref.lock()[chunk_idx] = Some(buf);
+                                state.store_chunk(chunk_idx, buf);
                                 last_chunk_err = None;
                                 break;
                             }
@@ -686,7 +943,8 @@ async fn download_ranged(
         };
 
         tokio::pin!(workers_fut);
-        let mut seen = 0;
+        let mut seen = state.total_reported_bytes();
+        let mut consecutive_zero = 0u32;
         loop {
             tokio::select! {
                 result = &mut workers_fut => {
@@ -694,34 +952,40 @@ async fn download_ranged(
                     break;
                 }
                 () = tokio::time::sleep(PROGRESS_WINDOW) => {
-                    let total = received.load(Ordering::Relaxed);
-                    if total - seen < floor {
-                        return Err(DownloadAttemptError::SlowOrTransient(anyhow::anyhow!(
-                            "only {} bytes in {PROGRESS_WINDOW:?}",
-                            total - seen
-                        )));
-                    }
+                    let total = state.total_reported_bytes();
+                    let delta = total.saturating_sub(seen);
                     seen = total;
+                    match evaluate_progress_window(
+                        delta,
+                        total,
+                        Some(total_len),
+                        allow_early_slow_abort,
+                        &mut consecutive_zero,
+                    ) {
+                        ProgressDecision::Continue => {}
+                        ProgressDecision::AbortEarlySlow => {
+                            return Err(DownloadAttemptError::EarlySlow(anyhow::anyhow!(
+                                "only {delta} bytes in {PROGRESS_WINDOW:?} at early stage"
+                            )));
+                        }
+                        ProgressDecision::AbortStalled => {
+                            return Err(DownloadAttemptError::SlowOrTransient(anyhow::anyhow!(
+                                "stalled: 0 bytes over {}s",
+                                PROGRESS_WINDOW.as_secs() * u64::from(MAX_CONSECUTIVE_ZERO_WINDOWS)
+                            )));
+                        }
+                    }
                 }
             }
         }
     }
 
-    let mut bytes = Vec::with_capacity(total_len);
-    for (idx, chunk) in chunks_out.into_inner().into_iter().enumerate() {
-        let Some(chunk) = chunk else {
-            return Err(DownloadAttemptError::SlowOrTransient(anyhow::anyhow!(
-                "missing chunk {idx} after parallel download"
-            )));
-        };
-        bytes.extend_from_slice(&chunk);
-    }
-    if bytes.len() != total_len {
+    let Some(bytes) = state.assemble() else {
         return Err(DownloadAttemptError::SlowOrTransient(anyhow::anyhow!(
-            "assembled payload length mismatch ({}/{total_len})",
-            bytes.len()
+            "incomplete chunks after parallel download ({}/{chunk_count})",
+            state.completed_chunk_count()
         )));
-    }
+    };
 
     verify_signature(app_handle, &bytes, &update.signature, &update.version)
         .context("downloaded installer failed signature verification")
@@ -735,7 +999,7 @@ async fn download_single_stream(
     update: &Update,
     url: &str,
     proxy_url: Option<&str>,
-    floor: u64,
+    allow_early_slow_abort: bool,
     on_event: &(impl Fn(DownloadEvent) + Sync),
 ) -> std::result::Result<Vec<u8>, DownloadAttemptError> {
     let client = build_updater_http_client(proxy_url, false)?;
@@ -783,6 +1047,8 @@ async fn download_single_stream(
 
     tokio::pin!(fetch);
     let mut seen = 0;
+    let mut consecutive_zero = 0u32;
+    let total_len_usize = content_length.map(|n| n as usize);
     loop {
         tokio::select! {
             result = &mut fetch => {
@@ -791,13 +1057,28 @@ async fn download_single_stream(
             }
             () = tokio::time::sleep(PROGRESS_WINDOW) => {
                 let total = received.load(Ordering::Relaxed);
-                if total - seen < floor {
-                    return Err(DownloadAttemptError::SlowOrTransient(anyhow::anyhow!(
-                        "only {} bytes in {PROGRESS_WINDOW:?}",
-                        total - seen
-                    )));
-                }
+                let delta = total.saturating_sub(seen);
                 seen = total;
+                match evaluate_progress_window(
+                    delta,
+                    total,
+                    total_len_usize,
+                    allow_early_slow_abort,
+                    &mut consecutive_zero,
+                ) {
+                    ProgressDecision::Continue => {}
+                    ProgressDecision::AbortEarlySlow => {
+                        return Err(DownloadAttemptError::EarlySlow(anyhow::anyhow!(
+                            "only {delta} bytes in {PROGRESS_WINDOW:?} at early stage"
+                        )));
+                    }
+                    ProgressDecision::AbortStalled => {
+                        return Err(DownloadAttemptError::SlowOrTransient(anyhow::anyhow!(
+                            "stalled: 0 bytes over {}s",
+                            PROGRESS_WINDOW.as_secs() * u64::from(MAX_CONSECUTIVE_ZERO_WINDOWS)
+                        )));
+                    }
+                }
             }
         }
     }
@@ -1265,5 +1546,73 @@ impl SilentUpdater {
 
             tokio::time::sleep(std::time::Duration::from_secs(24 * 60 * 60)).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod updater_resilience_tests {
+    use super::{ProgressDecision, RANGE_CHUNK_SIZE, SharedChunkState, evaluate_progress_window};
+
+    #[test]
+    fn tail_and_mid_download_never_abort_on_slow_speed() {
+        let total_len = 60 * 1024 * 1024; // 60 MiB
+        let mut zeros = 0;
+
+        // Reproduces the exact user log: 1.13 MB in 10s near the end of download -> must continue!
+        assert_eq!(
+            evaluate_progress_window(1_131_968, 58 * 1024 * 1024, Some(total_len), true, &mut zeros),
+            ProgressDecision::Continue
+        );
+        // Even 50 KB in 10s when > 15% complete -> must continue!
+        assert_eq!(
+            evaluate_progress_window(50 * 1024, 20 * 1024 * 1024, Some(total_len), true, &mut zeros),
+            ProgressDecision::Continue
+        );
+        // Early stage (< 15%) with < 30 KB/s and other sources left -> early switch!
+        assert_eq!(
+            evaluate_progress_window(100 * 1024, 100 * 1024, Some(total_len), true, &mut zeros),
+            ProgressDecision::AbortEarlySlow
+        );
+        // Early stage (< 15%) on the LAST source (allow_early_slow_abort = false) -> keep going!
+        assert_eq!(
+            evaluate_progress_window(100 * 1024, 100 * 1024, Some(total_len), false, &mut zeros),
+            ProgressDecision::Continue
+        );
+        // Hard stall: 10s of 0 bytes tolerates transient blip; 20s consecutive aborts.
+        assert_eq!(
+            evaluate_progress_window(0, 30 * 1024 * 1024, Some(total_len), true, &mut zeros),
+            ProgressDecision::Continue
+        );
+        assert_eq!(
+            evaluate_progress_window(0, 30 * 1024 * 1024, Some(total_len), true, &mut zeros),
+            ProgressDecision::AbortStalled
+        );
+    }
+
+    #[test]
+    fn shared_chunk_state_deduplicates_progress_and_resumes_across_sources() {
+        let total_len = RANGE_CHUNK_SIZE + 512;
+        let state = SharedChunkState::new(total_len);
+        assert_eq!(state.chunk_count, 2);
+
+        // Source 1 completes chunk 0 and partially reads 200 bytes of chunk 1 before failing
+        assert_eq!(state.report_chunk_progress(0, RANGE_CHUNK_SIZE), RANGE_CHUNK_SIZE);
+        state.store_chunk(0, vec![1u8; RANGE_CHUNK_SIZE]);
+        assert_eq!(state.report_chunk_progress(1, 200), 200);
+        assert_eq!(state.completed_chunk_count(), 1);
+        assert!(state.assemble().is_none());
+
+        // Source 2 skips chunk 0 and re-downloads chunk 1 without double-counting first 200 bytes
+        assert!(state.is_chunk_done(0));
+        assert!(!state.is_chunk_done(1));
+        assert_eq!(state.report_chunk_progress(1, 150), 0);
+        assert_eq!(state.report_chunk_progress(1, 512), 312);
+        state.store_chunk(1, vec![2u8; 512]);
+
+        assert_eq!(state.total_reported_bytes(), total_len as u64);
+        let assembled = state.assemble().unwrap_or_default();
+        assert_eq!(assembled.len(), total_len);
+        assert_eq!(assembled[0], 1u8);
+        assert_eq!(assembled[RANGE_CHUNK_SIZE], 2u8);
     }
 }
