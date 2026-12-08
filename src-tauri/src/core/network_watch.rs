@@ -1,10 +1,11 @@
 //! React to OS network interface changes and sleep/resume events.
 //!
 //! - macOS: re-applies the system proxy when the primary network service changes.
-//! - Windows: watches IP interface changes (`NotifyIpInterfaceChange`) and power resume
-//!   events (`PowerRegisterSuspendResumeNotification`, covering both S3 sleep and Modern
-//!   Standby), then debounces and heals stale Fake-IP/DNS caches, zombie connections, and
-//!   Windows system proxy state without any UI friction.
+//! - Windows: watches IPv4 default-route / unicast changes and power resume events
+//!   (`PowerRegisterSuspendResumeNotification`, covering both S3 sleep and Modern Standby).
+//!   For network-change notifications, compares the real physical upstream route snapshot
+//!   (ignoring TUN/VPN/Teredo/virtual adapters and harmless parameter refreshes such as
+//!   `HostNameChanged` / IPv6 RA ticks) so active connections are never spuriously dropped.
 
 #[cfg(target_os = "macos")]
 mod macos_impl {
@@ -95,10 +96,17 @@ mod windows_impl {
     use tokio::sync::Notify;
     use windows_sys::Win32::{
         Foundation::{HANDLE, NO_ERROR},
-        NetworkManagement::IpHelper::{
-            CancelMibChangeNotify2, MIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE, NotifyIpInterfaceChange,
+        NetworkManagement::{
+            IpHelper::{
+                CancelMibChangeNotify2, FreeMibTable, GetIfEntry2, GetIpForwardTable2, GetIpInterfaceEntry,
+                GetUnicastIpAddressTable, IF_TYPE_PROP_VIRTUAL, IF_TYPE_SOFTWARE_LOOPBACK, IF_TYPE_TUNNEL,
+                MIB_IF_ROW2, MIB_IPFORWARD_ROW2, MIB_IPFORWARD_TABLE2, MIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE,
+                MIB_UNICASTIPADDRESS_ROW, MIB_UNICASTIPADDRESS_TABLE, MibAddInstance, MibDeleteInstance,
+                NotifyRouteChange2, NotifyUnicastIpAddressChange,
+            },
+            Ndis::IfOperStatusUp,
         },
-        Networking::WinSock::AF_UNSPEC,
+        Networking::WinSock::{AF_INET, SOCKADDR_INET},
         System::Power::{
             DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, HPOWERNOTIFY, PowerRegisterSuspendResumeNotification,
             PowerUnregisterSuspendResumeNotification,
@@ -111,15 +119,56 @@ mod windows_impl {
     const REASON_NETWORK_CHANGE: u32 = 1 << 0;
     const REASON_POWER_RESUME: u32 = 1 << 1;
 
-    /// Wait for DHCP / DNS / Wi-Fi association to settle before flushing caches and sockets.
-    const DEBOUNCE_WINDOW: Duration = Duration::from_millis(1800);
-    /// Prevent rapid heal storms when multiple virtual interfaces flap in sequence.
-    const MIN_HEAL_COOLDOWN: Duration = Duration::from_secs(4);
-    /// Skip noisy interface events caused right after ZayVerge itself starts or reloads TUN.
-    const POST_CORE_UPDATE_GRACE: Duration = Duration::from_secs(3);
+    /// Wait for DHCP / DNS / Wi-Fi association to settle before healing routes and sockets.
+    const DEBOUNCE_WINDOW: Duration = Duration::from_millis(2000);
+    /// Prevent rapid heal storms when multiple interfaces flap in sequence.
+    const MIN_HEAL_COOLDOWN: Duration = Duration::from_secs(8);
+    /// Skip noisy route events caused right after ZayVerge itself starts or reloads TUN.
+    const POST_CORE_UPDATE_GRACE: Duration = Duration::from_secs(5);
+
+    const IGNORED_ADAPTER_TOKENS: &[&str] = &[
+        "mihomo",
+        "clash",
+        "wintun",
+        "meta tunnel",
+        "zayverge",
+        "radmin",
+        "tailscale",
+        "wireguard",
+        "zerotier",
+        "teredo",
+        "loopback",
+        "vethernet",
+        "hyper-v",
+        "vmware",
+        "virtualbox",
+        "tap-windows",
+        "sing-box",
+    ];
+
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    struct UpstreamSnapshot {
+        primary_luid: Option<u64>,
+        primary_gateway: Option<[u8; 4]>,
+        primary_addrs: Vec<[u8; 4]>,
+    }
+
+    impl UpstreamSnapshot {
+        const fn is_online(&self) -> bool {
+            self.primary_luid.is_some()
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum HealAction {
+        Skip,
+        NetworkSwitch,
+        PowerResume,
+    }
 
     struct WindowsWatchGuard {
-        net_handle: HANDLE,
+        route_handle: HANDLE,
+        addr_handle: HANDLE,
         power_handle: HPOWERNOTIFY,
         // Keep the callback subscription parameters pinned at a stable heap address for the
         // lifetime of the power notification registration.
@@ -133,9 +182,13 @@ mod windows_impl {
     impl Drop for WindowsWatchGuard {
         fn drop(&mut self) {
             unsafe {
-                if !self.net_handle.is_null() {
-                    let _ = CancelMibChangeNotify2(self.net_handle);
-                    self.net_handle = ptr::null_mut();
+                if !self.route_handle.is_null() {
+                    let _ = CancelMibChangeNotify2(self.route_handle);
+                    self.route_handle = ptr::null_mut();
+                }
+                if !self.addr_handle.is_null() {
+                    let _ = CancelMibChangeNotify2(self.addr_handle);
+                    self.addr_handle = ptr::null_mut();
                 }
                 if self.power_handle != 0 {
                     let _ = PowerUnregisterSuspendResumeNotification(self.power_handle);
@@ -168,6 +221,163 @@ mod windows_impl {
         }
     }
 
+    const fn is_fakeip_v4(octets: [u8; 4]) -> bool {
+        octets[0] == 198 && (octets[1] == 18 || octets[1] == 19)
+    }
+
+    const fn is_non_routable_host_v4(octets: [u8; 4]) -> bool {
+        octets[0] == 0
+            || octets[0] == 127
+            || (octets[0] == 169 && octets[1] == 254)
+            || is_fakeip_v4(octets)
+    }
+
+    fn is_ignored_interface_metadata(if_type: u32, alias: &str, description: &str) -> bool {
+        if matches!(
+            if_type,
+            IF_TYPE_SOFTWARE_LOOPBACK | IF_TYPE_TUNNEL | IF_TYPE_PROP_VIRTUAL
+        ) {
+            return true;
+        }
+        let alias_lower = alias.to_ascii_lowercase();
+        let desc_lower = description.to_ascii_lowercase();
+        IGNORED_ADAPTER_TOKENS
+            .iter()
+            .any(|token| alias_lower.contains(token) || desc_lower.contains(token))
+    }
+
+    fn utf16_z_to_string(buf: &[u16]) -> String {
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        String::from_utf16_lossy(&buf[..len])
+    }
+
+    const unsafe fn ipv4_octets_from_sockaddr(addr: &SOCKADDR_INET) -> Option<[u8; 4]> {
+        let family = unsafe { addr.si_family };
+        if family != AF_INET {
+            return None;
+        }
+        let raw = unsafe { addr.Ipv4.sin_addr.S_un.S_addr };
+        Some(raw.to_ne_bytes())
+    }
+
+    fn is_physical_up_interface(luid_value: u64) -> bool {
+        let mut row = MIB_IF_ROW2::default();
+        row.InterfaceLuid.Value = luid_value;
+        let status = unsafe { GetIfEntry2(&mut row) };
+        if status != NO_ERROR {
+            return false;
+        }
+        if row.OperStatus != IfOperStatusUp {
+            return false;
+        }
+        let alias = utf16_z_to_string(&row.Alias);
+        let desc = utf16_z_to_string(&row.Description);
+        !is_ignored_interface_metadata(row.Type, &alias, &desc)
+    }
+
+    fn interface_ipv4_metric(luid_value: u64) -> u32 {
+        let mut row = MIB_IPINTERFACE_ROW {
+            Family: AF_INET,
+            ..Default::default()
+        };
+        row.InterfaceLuid.Value = luid_value;
+        let status = unsafe { GetIpInterfaceEntry(&mut row) };
+        if status == NO_ERROR { row.Metric } else { 0 }
+    }
+
+    fn collect_ipv4_addrs_for_luid(target_luid: u64) -> Vec<[u8; 4]> {
+        let mut table_ptr: *mut MIB_UNICASTIPADDRESS_TABLE = ptr::null_mut();
+        let status = unsafe { GetUnicastIpAddressTable(AF_INET, &mut table_ptr) };
+        if status != NO_ERROR || table_ptr.is_null() {
+            return Vec::new();
+        }
+        let mut addrs = Vec::new();
+        unsafe {
+            let count = (*table_ptr).NumEntries as usize;
+            let rows = std::slice::from_raw_parts((*table_ptr).Table.as_ptr(), count);
+            for row in rows {
+                if row.InterfaceLuid.Value != target_luid {
+                    continue;
+                }
+                if let Some(octets) = ipv4_octets_from_sockaddr(&row.Address)
+                    && !is_non_routable_host_v4(octets)
+                {
+                    addrs.push(octets);
+                }
+            }
+            FreeMibTable(table_ptr.cast());
+        }
+        addrs.sort_unstable();
+        addrs.dedup();
+        addrs
+    }
+
+    fn capture_upstream_snapshot() -> UpstreamSnapshot {
+        let mut table_ptr: *mut MIB_IPFORWARD_TABLE2 = ptr::null_mut();
+        let status = unsafe { GetIpForwardTable2(AF_INET, &mut table_ptr) };
+        if status != NO_ERROR || table_ptr.is_null() {
+            return UpstreamSnapshot::default();
+        }
+
+        let mut best: Option<(u32, u64, [u8; 4])> = None;
+        unsafe {
+            let count = (*table_ptr).NumEntries as usize;
+            let rows = std::slice::from_raw_parts((*table_ptr).Table.as_ptr(), count);
+            for row in rows {
+                if row.DestinationPrefix.PrefixLength != 0 || row.Loopback {
+                    continue;
+                }
+                let Some(next_hop) = ipv4_octets_from_sockaddr(&row.NextHop) else {
+                    continue;
+                };
+                if is_fakeip_v4(next_hop) {
+                    continue;
+                }
+                let luid = row.InterfaceLuid.Value;
+                if luid == 0 || !is_physical_up_interface(luid) {
+                    continue;
+                }
+                let eff_metric = row.Metric.saturating_add(interface_ipv4_metric(luid));
+                let is_better = match best {
+                    None => true,
+                    Some((best_metric, best_luid, best_gw)) => {
+                        (eff_metric, luid, next_hop) < (best_metric, best_luid, best_gw)
+                    }
+                };
+                if is_better {
+                    best = Some((eff_metric, luid, next_hop));
+                }
+            }
+            FreeMibTable(table_ptr.cast());
+        }
+
+        match best {
+            Some((_, luid, gw)) => UpstreamSnapshot {
+                primary_luid: Some(luid),
+                primary_gateway: Some(gw),
+                primary_addrs: collect_ipv4_addrs_for_luid(luid),
+            },
+            None => UpstreamSnapshot::default(),
+        }
+    }
+
+    fn decide_heal_action(
+        reason_mask: u32,
+        prev_snapshot: &UpstreamSnapshot,
+        current_snapshot: &UpstreamSnapshot,
+    ) -> HealAction {
+        if reason_mask & REASON_POWER_RESUME != 0 {
+            return HealAction::PowerResume;
+        }
+        if reason_mask & REASON_NETWORK_CHANGE == 0 {
+            return HealAction::Skip;
+        }
+        if !current_snapshot.is_online() || current_snapshot == prev_snapshot {
+            return HealAction::Skip;
+        }
+        HealAction::NetworkSwitch
+    }
+
     fn should_run_heal(
         now: Instant,
         last_heal: Option<Instant>,
@@ -178,7 +388,7 @@ mod windows_impl {
             return false;
         }
         // Always honor power-resume even shortly after a config reload, while suppressing
-        // self-inflicted interface-change noise right after a TUN/core update.
+        // self-inflicted route-change noise right after a TUN/core update.
         if reason_mask == REASON_NETWORK_CHANGE
             && last_core_update.is_some_and(|ts| now.saturating_duration_since(ts) < POST_CORE_UPDATE_GRACE)
         {
@@ -196,11 +406,40 @@ mod windows_impl {
         TRIGGER_NOTIFY.notify_one();
     }
 
-    unsafe extern "system" fn ip_interface_change_cb(
+    unsafe extern "system" fn route_change_cb(
         _caller_context: *const c_void,
-        _row: *const MIB_IPINTERFACE_ROW,
+        row: *const MIB_IPFORWARD_ROW2,
         _notification_type: MIB_NOTIFICATION_TYPE,
     ) {
+        if let Some(route) = unsafe { row.as_ref() } {
+            // Only react to default IPv4 route (0.0.0.0/0) updates, ignoring TUN Fake-IP routes.
+            if route.DestinationPrefix.PrefixLength != 0 {
+                return;
+            }
+            if let Some(next_hop) = unsafe { ipv4_octets_from_sockaddr(&route.NextHop) }
+                && is_fakeip_v4(next_hop)
+            {
+                return;
+            }
+        }
+        enqueue_heal(REASON_NETWORK_CHANGE);
+    }
+
+    unsafe extern "system" fn unicast_addr_change_cb(
+        _caller_context: *const c_void,
+        row: *const MIB_UNICASTIPADDRESS_ROW,
+        notification_type: MIB_NOTIFICATION_TYPE,
+    ) {
+        // Ignore harmless MibParameterNotification refreshes (e.g. DHCP lease lifetime ticks).
+        if notification_type != MibAddInstance && notification_type != MibDeleteInstance {
+            return;
+        }
+        if let Some(addr_row) = unsafe { row.as_ref() }
+            && let Some(octets) = unsafe { ipv4_octets_from_sockaddr(&addr_row.Address) }
+            && is_non_routable_host_v4(octets)
+        {
+            return;
+        }
         enqueue_heal(REASON_NETWORK_CHANGE);
     }
 
@@ -224,23 +463,42 @@ mod windows_impl {
             return;
         }
 
-        let mut net_handle: HANDLE = ptr::null_mut();
-        let net_status = unsafe {
-            NotifyIpInterfaceChange(
-                AF_UNSPEC,
-                Some(ip_interface_change_cb),
+        let mut route_handle: HANDLE = ptr::null_mut();
+        let route_status = unsafe {
+            NotifyRouteChange2(
+                AF_INET,
+                Some(route_change_cb),
                 ptr::null(),
                 false,
-                &mut net_handle,
+                &mut route_handle,
             )
         };
-        if net_status != NO_ERROR {
+        if route_status != NO_ERROR {
             logging!(
                 warn,
                 Type::Core,
-                "[NetworkWatch] NotifyIpInterfaceChange failed with Win32 error {net_status}"
+                "[NetworkWatch] NotifyRouteChange2 failed with Win32 error {route_status}"
             );
-            net_handle = ptr::null_mut();
+            route_handle = ptr::null_mut();
+        }
+
+        let mut addr_handle: HANDLE = ptr::null_mut();
+        let addr_status = unsafe {
+            NotifyUnicastIpAddressChange(
+                AF_INET,
+                Some(unicast_addr_change_cb),
+                ptr::null(),
+                false,
+                &mut addr_handle,
+            )
+        };
+        if addr_status != NO_ERROR {
+            logging!(
+                warn,
+                Type::Core,
+                "[NetworkWatch] NotifyUnicastIpAddressChange failed with Win32 error {addr_status}"
+            );
+            addr_handle = ptr::null_mut();
         }
 
         let mut power_params = Box::new(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
@@ -267,12 +525,13 @@ mod windows_impl {
                 (0, None)
             };
 
-        if net_handle.is_null() && power_handle == 0 {
+        if route_handle.is_null() && addr_handle.is_null() && power_handle == 0 {
             return;
         }
 
         *guard_slot = Some(WindowsWatchGuard {
-            net_handle,
+            route_handle,
+            addr_handle,
             power_handle,
             _power_params: registered_params,
         });
@@ -285,12 +544,13 @@ mod windows_impl {
         logging!(
             info,
             Type::Core,
-            "[NetworkWatch] Windows network & sleep/resume self-healing watcher armed"
+            "[NetworkWatch] Windows route & sleep/resume self-healing watcher armed"
         );
     }
 
     async fn heal_worker_loop() {
         let mut last_heal: Option<Instant> = None;
+        let mut last_snapshot = capture_upstream_snapshot();
 
         loop {
             TRIGGER_NOTIFY.notified().await;
@@ -314,6 +574,20 @@ mod windows_impl {
                 continue;
             }
 
+            let current_snapshot = capture_upstream_snapshot();
+            let action = decide_heal_action(reasons, &last_snapshot, &current_snapshot);
+            last_snapshot = current_snapshot;
+
+            if action == HealAction::Skip {
+                logging!(
+                    debug,
+                    Type::Core,
+                    "[NetworkWatch] ignored non-disruptive event (reason={}); primary upstream route unchanged or offline",
+                    format_reasons(reasons)
+                );
+                continue;
+            }
+
             let now = Instant::now();
             let last_core_update = manager.get_last_update().map(|ts| *ts);
             if !should_run_heal(now, last_heal, last_core_update, reasons) {
@@ -327,20 +601,21 @@ mod windows_impl {
             }
 
             last_heal = Some(now);
-            perform_self_heal(format_reasons(reasons)).await;
+            perform_self_heal(format_reasons(reasons), action).await;
         }
     }
 
-    async fn perform_self_heal(reason: &'static str) {
+    async fn perform_self_heal(reason: &'static str, action: HealAction) {
         let mihomo = Handle::mihomo();
 
-        let (fakeip_res, dns_res, close_res) = tokio::join!(
-            tokio::time::timeout(Duration::from_secs(3), mihomo.flush_fakeip()),
+        // Keep Mihomo's in-memory Fake-IP mapping table intact so active browsers (e.g. Chrome)
+        // never hit dangling/reassigned 198.18.x.x entries. Flushing real DNS + closing stale
+        // sockets forces fresh upstream resolution over the new gateway without breaking Fake-IP.
+        let (dns_res, close_res) = tokio::join!(
             tokio::time::timeout(Duration::from_secs(3), mihomo.flush_dns()),
             tokio::time::timeout(Duration::from_secs(3), mihomo.close_all_connections()),
         );
 
-        let fakeip_ok = matches!(fakeip_res, Ok(Ok(())));
         let dns_ok = matches!(dns_res, Ok(Ok(())));
         let close_ok = matches!(close_res, Ok(Ok(())));
 
@@ -377,17 +652,26 @@ mod windows_impl {
         logging!(
             info,
             Type::Core,
-            "[NetworkWatch] Self-heal completed (reason={reason}): fakeip={fakeip_ok}, dns={dns_ok}, close_conns={close_ok}, sysproxy_reapplied={proxy_reapplied}"
+            "[NetworkWatch] Self-heal completed (reason={reason}, action={action:?}): dns={dns_ok}, close_conns={close_ok}, sysproxy_reapplied={proxy_reapplied}"
         );
     }
 
     #[cfg(test)]
     mod tests {
         use super::{
-            MIN_HEAL_COOLDOWN, POST_CORE_UPDATE_GRACE, REASON_NETWORK_CHANGE, REASON_POWER_RESUME, format_reasons,
-            should_run_heal,
+            HealAction, IF_TYPE_PROP_VIRTUAL, IF_TYPE_SOFTWARE_LOOPBACK, IF_TYPE_TUNNEL, MIN_HEAL_COOLDOWN,
+            POST_CORE_UPDATE_GRACE, REASON_NETWORK_CHANGE, REASON_POWER_RESUME, UpstreamSnapshot, decide_heal_action,
+            format_reasons, is_fakeip_v4, is_ignored_interface_metadata, is_non_routable_host_v4, should_run_heal,
         };
         use std::time::{Duration, Instant};
+
+        fn wifi_snapshot(gw: [u8; 4], ip: [u8; 4]) -> UpstreamSnapshot {
+            UpstreamSnapshot {
+                primary_luid: Some(0x1000_0008),
+                primary_gateway: Some(gw),
+                primary_addrs: vec![ip],
+            }
+        }
 
         #[test]
         fn format_reasons_covers_all_combinations() {
@@ -398,6 +682,79 @@ mod windows_impl {
                 "power-resume+network-change"
             );
             assert_eq!(format_reasons(0), "unknown");
+        }
+
+        #[test]
+        fn filters_virtual_and_tun_interfaces_and_fakeip_ranges() {
+            assert!(is_fakeip_v4([198, 18, 0, 2]));
+            assert!(is_fakeip_v4([198, 19, 255, 254]));
+            assert!(!is_fakeip_v4([10, 31, 255, 254]));
+
+            assert!(is_non_routable_host_v4([127, 0, 0, 1]));
+            assert!(is_non_routable_host_v4([169, 254, 1, 1]));
+            assert!(is_non_routable_host_v4([198, 18, 0, 1]));
+            assert!(!is_non_routable_host_v4([10, 31, 10, 25]));
+            assert!(!is_non_routable_host_v4([192, 168, 1, 100]));
+
+            assert!(is_ignored_interface_metadata(IF_TYPE_SOFTWARE_LOOPBACK, "Loopback", ""));
+            assert!(is_ignored_interface_metadata(IF_TYPE_TUNNEL, "Teredo", ""));
+            assert!(is_ignored_interface_metadata(IF_TYPE_PROP_VIRTUAL, "Mihomo", "Meta Tunnel"));
+            assert!(is_ignored_interface_metadata(6, "Radmin VPN", "Famatech Radmin VPN Ethernet Adapter"));
+            assert!(is_ignored_interface_metadata(6, "Mihomo", "Wintun Userspace Tunnel"));
+            assert!(!is_ignored_interface_metadata(71, "WLAN", "MediaTek Wi-Fi 7 MT7925 Wireless LAN Card"));
+            assert!(!is_ignored_interface_metadata(6, "以太网", "Realtek Gaming 2.5GbE Family Controller"));
+        }
+
+        #[test]
+        fn decide_heal_action_suppresses_spurious_events_and_heals_real_switches() {
+            let campus_wifi = wifi_snapshot([10, 31, 255, 254], [10, 31, 10, 25]);
+            let home_wifi = wifi_snapshot([192, 168, 31, 1], [192, 168, 31, 88]);
+            let ethernet = UpstreamSnapshot {
+                primary_luid: Some(0x2000_0011),
+                primary_gateway: Some([10, 31, 255, 254]),
+                primary_addrs: vec![[10, 31, 10, 99]],
+            };
+            let offline = UpstreamSnapshot::default();
+
+            // Spurious OS event (HostNameChanged / IPv6 RA / virtual adapter tick): same snapshot -> Skip!
+            assert_eq!(
+                decide_heal_action(REASON_NETWORK_CHANGE, &campus_wifi, &campus_wifi),
+                HealAction::Skip
+            );
+
+            // Going offline -> Skip (update snapshot so coming back online triggers heal)
+            assert_eq!(
+                decide_heal_action(REASON_NETWORK_CHANGE, &campus_wifi, &offline),
+                HealAction::Skip
+            );
+
+            // Reconnecting after disconnect -> NetworkSwitch
+            assert_eq!(
+                decide_heal_action(REASON_NETWORK_CHANGE, &offline, &campus_wifi),
+                HealAction::NetworkSwitch
+            );
+
+            // Switching Wi-Fi / gateway -> NetworkSwitch
+            assert_eq!(
+                decide_heal_action(REASON_NETWORK_CHANGE, &campus_wifi, &home_wifi),
+                HealAction::NetworkSwitch
+            );
+
+            // Plugging in Ethernet (different interface LUID) -> NetworkSwitch
+            assert_eq!(
+                decide_heal_action(REASON_NETWORK_CHANGE, &campus_wifi, &ethernet),
+                HealAction::NetworkSwitch
+            );
+
+            // Power resume ALWAYS heals even if Wi-Fi gateway looks identical
+            assert_eq!(
+                decide_heal_action(REASON_POWER_RESUME, &campus_wifi, &campus_wifi),
+                HealAction::PowerResume
+            );
+            assert_eq!(
+                decide_heal_action(REASON_POWER_RESUME | REASON_NETWORK_CHANGE, &campus_wifi, &campus_wifi),
+                HealAction::PowerResume
+            );
         }
 
         #[test]
@@ -417,6 +774,18 @@ mod windows_impl {
             assert!(!should_run_heal(within_cooldown, Some(base), None, REASON_POWER_RESUME));
             let past_cooldown = base + MIN_HEAL_COOLDOWN + Duration::from_millis(100);
             assert!(should_run_heal(past_cooldown, Some(base), None, REASON_POWER_RESUME));
+        }
+
+        #[test]
+        fn live_upstream_snapshot_excludes_tun_fakeip() {
+            let snap = super::capture_upstream_snapshot();
+            if let Some(gw) = snap.primary_gateway {
+                assert!(!is_fakeip_v4(gw), "captured TUN Fake-IP gateway: {gw:?}");
+            }
+            for addr in &snap.primary_addrs {
+                assert!(!is_non_routable_host_v4(*addr), "captured non-routable addr: {addr:?}");
+            }
+            println!("Live upstream snapshot verified: {snap:?}");
         }
     }
 }
