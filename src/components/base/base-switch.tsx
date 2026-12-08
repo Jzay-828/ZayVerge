@@ -18,8 +18,25 @@ import {
   createSpring,
   paintAfterSprings,
   prefersReducedMotion,
+  rubberband,
   springFrom,
 } from '@/components/layout/liquid-glass/spring'
+
+/**
+ * Bounded iOS-style rubberband clamping for switch thumb drag position.
+ * Tracks 1:1 inside [0, 1] and asymptotically resists beyond either end by strictly
+ * less than `maxOvershootPos` so the thumb can never leave the switch track no matter
+ * how far the pointer moves across the screen.
+ */
+export function clampSwitchDragPos(
+  raw: number,
+  maxOvershootPos: number,
+): number {
+  const limit = Math.max(0, maxOvershootPos)
+  if (raw < 0) return rubberband(raw, limit, 0.45)
+  if (raw > 1) return 1 + rubberband(raw - 1, limit, 0.45)
+  return raw
+}
 
 /**
  * Exact 9und30/glassy-liquid `#c-switch` (`GlassSwitchElement` + `ThumbLens`)
@@ -80,6 +97,8 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
     const liftedWidth = isSmall ? 44 : 58
     const liftedHeight = isSmall ? 29 : 38
     const travel = trackWidth - 2 * inset - restWidth // 16 or 22
+    const maxOvershootPx = isSmall ? 2.5 : 3
+    const maxOvershootPos = maxOvershootPx / travel
 
     const rootRef = useRef<HTMLSpanElement>(null)
     const inputRef = useRef<HTMLInputElement>(null)
@@ -155,7 +174,12 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
 
         // Exact 9und30 ThumbLens transform: centered around exact cy = trackHeight / 2 so
         // top/bottom/left/right margins are 100% symmetric at every DPI (including 125% Windows scaling).
-        const cx = inset + restWidth / 2 + state.pos * travel
+        const safePos = clamp(
+          state.pos,
+          -maxOvershootPos * 1.35,
+          1 + maxOvershootPos * 1.35,
+        )
+        const cx = inset + restWidth / 2 + safePos * travel
         const cy = trackHeight / 2
         const sx =
           (restWidth / liftedWidth + (1 - restWidth / liftedWidth) * liftVal) *
@@ -293,10 +317,12 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
           moveFrame = 0
           if (!drag) return
           const raw = drag.startPos + (latestMoveX - drag.startX) / travel
-          // Exact 9und30 soft end-stop resistance (0.25x past ends)
-          const p = raw < 0 ? raw * 0.25 : raw > 1 ? 1 + (raw - 1) * 0.25 : raw
+          // Asymptotically bounded rubberband end-stop (<= 2.5px-3px) so the thumb never leaves the track
+          const p = clampSwitchDragPos(raw, maxOvershootPos)
           posSpring.tune(TRACK)
           posSpring.set(p)
+          onSpring.tune(GLOW)
+          onSpring.set(p > 0.5 ? 1 : 0)
         })
       }
 
@@ -361,6 +387,28 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
 
       const onUp = (event: PointerEvent) => finishPointer(event, false)
       const onCancel = (event: PointerEvent) => finishPointer(event, true)
+      const onWindowBlur = () => {
+        if (!drag) return
+        const { id, releaseInteraction } = drag
+        drag = null
+        cancelAnimationFrame(moveFrame)
+        moveFrame = 0
+        releaseInteraction()
+        if (root.hasPointerCapture?.(id)) {
+          try {
+            root.releasePointerCapture(id)
+          } catch {
+            // Ignore
+          }
+        }
+        const current = latestRef.current.checked
+        posSpring.tune(TOGGLE)
+        posSpring.set(current ? 1 : 0)
+        onSpring.tune(GLOW)
+        onSpring.set(current ? 1 : 0)
+        releaseThumb(0)
+      }
+      const onDragStart = (event: DragEvent) => event.preventDefault()
 
       const onClick = (event: MouseEvent) => {
         if (suppressClick && event.detail > 0) {
@@ -396,7 +444,9 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
       root.addEventListener('pointerup', onUp)
       root.addEventListener('pointercancel', onCancel)
       root.addEventListener('lostpointercapture', onCancel)
+      root.addEventListener('dragstart', onDragStart)
       root.addEventListener('click', onClick)
+      window.addEventListener('blur', onWindowBlur)
       input.addEventListener('keydown', onKey)
 
       return () => {
@@ -418,13 +468,16 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
         root.removeEventListener('pointerup', onUp)
         root.removeEventListener('pointercancel', onCancel)
         root.removeEventListener('lostpointercapture', onCancel)
+        root.removeEventListener('dragstart', onDragStart)
         root.removeEventListener('click', onClick)
+        window.removeEventListener('blur', onWindowBlur)
         input.removeEventListener('keydown', onKey)
       }
     }, [
       inset,
       liftedHeight,
       liftedWidth,
+      maxOvershootPos,
       restHeight,
       restWidth,
       trackHeight,

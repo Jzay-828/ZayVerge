@@ -207,9 +207,14 @@ export function LiquidSegmented<T extends string = string>({
       const width = restW + (liftW - restW) * lift
       const height = restH + (lh - restH) * lift
 
+      const firstCenter = geos[0].centerX
+      const lastCenter = geos[geos.length - 1].centerX
+      const maxGive = size === 'sm' ? 4 : 5
+      const safeCx = clamp(state.cx, firstCenter - maxGive * 1.4, lastCenter + maxGive * 1.4)
+
       const sx = (width / lw) * (1 + stretch)
       const sy = height / lh / Math.sqrt(1 + stretch)
-      const tx = state.cx - lw / 2
+      const tx = safeCx - lw / 2
       const ty = centerY - lh / 2
       const transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0px) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`
 
@@ -329,12 +334,12 @@ export function LiquidSegmented<T extends string = string>({
       const last = geos[geos.length - 1]
       if (!first || !last) return
       const raw = (event.clientX - gesture.barLeft) * gesture.invScaleX + gesture.offset
-      const give = 12
+      const give = size === 'sm' ? 4 : 5
       const clamped =
         raw < first.centerX
-          ? first.centerX + rubberband(raw - first.centerX, give, 0.55)
+          ? first.centerX + rubberband(raw - first.centerX, give, 0.45)
           : raw > last.centerX
-            ? last.centerX + rubberband(raw - last.centerX, give, 0.55)
+            ? last.centerX + rubberband(raw - last.centerX, give, 0.45)
             : raw
 
       xSpring.tune(SPRINGS.drag)
