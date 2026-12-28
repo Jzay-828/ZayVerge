@@ -1,6 +1,9 @@
 import { Typography } from '@mui/material'
 import { useTheme } from '@mui/material/styles'
-import React, { ReactNode } from 'react'
+import React, { ReactNode, useMemo, useRef } from 'react'
+
+import { useGlassPointerLight } from '@/components/layout/liquid-glass/press'
+import { useLiquidRefraction } from '@/components/layout/liquid-glass/refraction'
 
 import { BaseErrorBoundary } from './base-error-boundary'
 
@@ -15,13 +18,32 @@ interface Props {
 export const BasePage: React.FC<Props> = (props) => {
   const { title, header, contentStyle, full, children } = props
   const theme = useTheme()
-
   const isDark = theme.palette.mode === 'dark'
+  const headerRef = useRef<HTMLElement>(null)
+
+  const headerShape = useMemo(
+    () => ({
+      kind: 'surface' as const,
+      bezel: 15,
+      thickness: 18,
+      dispersion: 0.45,
+      strength: 0.95,
+    }),
+    [],
+  )
+  useLiquidRefraction(headerRef, headerShape, true)
+  useGlassPointerLight(headerRef)
 
   return (
     <BaseErrorBoundary>
       <div className="base-page">
-        <header data-tauri-drag-region="true" style={{ userSelect: 'none' }}>
+        <header
+          ref={headerRef}
+          className={`zay-lg-header${isDark ? ' is-dark' : ''}`}
+          data-tauri-drag-region="true"
+          style={{ userSelect: 'none' }}
+        >
+          <span className="zay-lg-specular-ring" aria-hidden="true" />
           <Typography
             sx={{ fontSize: '20px', fontWeight: '700 ' }}
             data-tauri-drag-region="true"

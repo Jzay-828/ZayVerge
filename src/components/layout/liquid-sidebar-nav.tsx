@@ -10,6 +10,7 @@ import { SortableItem } from '../base'
 
 import { LayoutItem } from './layout-item'
 import type { MirrorController } from './liquid-glass/mirror'
+import { useGlassPointerLight } from './liquid-glass/press'
 import { useLiquidRefraction } from './liquid-glass/refraction'
 import {
   beginGlassInteraction,
@@ -140,6 +141,7 @@ export const LiquidSidebarNav = ({
     () => barRef.current?.hasAttribute('data-lifted') ?? false,
     mirrorControllerRef,
   )
+  useGlassPointerLight(barRef, { disabled: menuUnlocked })
 
   const apiRef = useRef<{
     syncIndex: (idx: number, animateLift: boolean) => void
@@ -692,6 +694,7 @@ export const LiquidSidebarNav = ({
           aria-hidden="true"
         >
           <span ref={rimRef} className="zay-lg-track__rim" aria-hidden="true" />
+          <span className="zay-lg-specular-ring" aria-hidden="true" />
         </span>
       )}
     </div>

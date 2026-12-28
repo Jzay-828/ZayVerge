@@ -9,13 +9,14 @@ export interface LiquidGlassButtonProps
   variant?: 'glass' | 'prominent' | 'tinted'
   size?: 'sm' | 'md'
   icon?: React.ReactNode
+  loading?: boolean
 }
 
 /**
- * Faithful port of zakisheriff/Liquid-Glass `GlassButton` (MIT License):
- *  - Baked 2x-DPR diagonal Fresnel specular hairline (`--lg-rim`)
- *  - Surface-tension taffy press stretch & lean (`useGlassPress`)
- *  - Radial press light bloom following pointer (`::after`)
+ * Upgraded HYBRID Liquid Glass button combining:
+ *  - G2-squircle convex optical refraction & baked 2x-DPR Fresnel rim (`useLiquidRefraction`)
+ *  - Pointer-following twin-lobe specular rim sweep (`--lg-angle` via `useGlassPointerLight`)
+ *  - Gel hover swell, rubberband drag pull, and radial press bloom (`useGlassPress`)
  */
 export const LiquidGlassButton = React.forwardRef<
   HTMLButtonElement,
@@ -26,6 +27,7 @@ export const LiquidGlassButton = React.forwardRef<
       variant = 'glass',
       size = 'sm',
       icon,
+      loading = false,
       children,
       className,
       disabled,
@@ -37,15 +39,16 @@ export const LiquidGlassButton = React.forwardRef<
     const theme = useTheme()
     const isDark = theme.palette.mode === 'dark'
     const btnRef = useRef<HTMLButtonElement>(null)
+    const isDisabled = Boolean(disabled || loading)
 
     useImperativeHandle(forwardedRef, () => btnRef.current!)
 
-    useGlassPress(btnRef, { disabled })
+    useGlassPress(btnRef, { disabled: isDisabled })
 
     const shape = useMemo(
       () => ({
         kind: 'surface' as const,
-        strength: 0.9,
+        strength: 0.95,
         bezel: size === 'sm' ? 11 : 14,
       }),
       [size],
@@ -56,7 +59,8 @@ export const LiquidGlassButton = React.forwardRef<
       <button
         ref={btnRef}
         type={type}
-        disabled={disabled}
+        disabled={isDisabled}
+        aria-busy={loading || undefined}
         className={[
           'zay-lg-glass',
           'zay-lg-btn',
@@ -69,6 +73,7 @@ export const LiquidGlassButton = React.forwardRef<
           .join(' ')}
         {...rest}
       >
+        <span className="zay-lg-specular-ring" aria-hidden="true" />
         {icon != null && <span className="zay-lg-btn__icon">{icon}</span>}
         {children != null && <span className="zay-lg-btn__label">{children}</span>}
       </button>

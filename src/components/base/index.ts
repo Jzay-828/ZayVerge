@@ -12,6 +12,10 @@ export { BaseStyledTextField } from './base-styled-text-field'
 export { MonacoEditor } from './monaco-editor'
 export { Switch } from './base-switch'
 export {
+  LiquidCheckbox,
+  type LiquidCheckboxProps,
+} from './liquid-checkbox'
+export {
   LiquidSegmented,
   type LiquidSegmentedOption,
   type LiquidSegmentedProps,

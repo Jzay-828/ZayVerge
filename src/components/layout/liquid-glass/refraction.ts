@@ -10,7 +10,7 @@
  * - Skips baking unused maps & dead `<filter>` DOM nodes (`needFilter` / `needRim`).
  * - Exposes optional `mirrorControllerRef` so callers can drive analytical zero-reflow mirror alignment.
  */
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 
 import { mirrorBackdrop, type MirrorController } from './mirror'
 import { clamp } from './spring'
@@ -85,18 +85,84 @@ function encode(canvas: HTMLCanvasElement): Promise<string> {
   })
 }
 
+/**
+ * G2-continuous squircle signed distance (adapted from liquidglass.onemorethink.dev's
+ * 0.8125 corner smoothing), positive inside the shape and negative outside.
+ */
+export function squircleInsideDistance(
+  px: number,
+  py: number,
+  hw: number,
+  hh: number,
+  radius: number,
+  squircleMix = 0.8125,
+): { d: number; nx: number; ny: number } {
+  const r = Math.min(radius, hw, hh)
+  const qx = Math.abs(px) - (hw - r)
+  const qy = Math.abs(py) - (hh - r)
+  const ox = Math.max(qx, 0)
+  const oy = Math.max(qy, 0)
+  const sx = px < 0 ? -1 : 1
+  const sy = py < 0 ? -1 : 1
+
+  if (ox > 0 && oy > 0 && r > 0.5) {
+    const circLen = Math.hypot(ox, oy)
+    const dCirc = r - circLen
+    if (squircleMix <= 0.001) {
+      return {
+        d: dCirc,
+        nx: (ox / circLen) * sx,
+        ny: (oy / circLen) * sy,
+      }
+    }
+    // Superellipse exponent p = 2.65 yields G2-continuous 0.8125 squircle corners
+    const p = 2.65
+    const ux = ox / r
+    const uy = oy / r
+    const sum = ux ** p + uy ** p
+    const sqLen = sum ** (1 / p) * r
+    const dSq = r - sqLen
+    const d = dCirc + (dSq - dCirc) * squircleMix
+
+    // Analytic blended gradient
+    const gSqX = ux ** (p - 1)
+    const gSqY = uy ** (p - 1)
+    const gSqLen = Math.hypot(gSqX, gSqY) || 1
+    const bx = (ox / circLen) * (1 - squircleMix) + (gSqX / gSqLen) * squircleMix
+    const by = (oy / circLen) * (1 - squircleMix) + (gSqY / gSqLen) * squircleMix
+    const bLen = Math.hypot(bx, by) || 1
+    return { d, nx: (bx / bLen) * sx, ny: (by / bLen) * sy }
+  }
+
+  const d = r - Math.max(ox, oy) - Math.min(Math.max(qx, qy), 0)
+  if (qx > qy) return { d, nx: sx, ny: 0 }
+  return { d, nx: 0, ny: sy }
+}
+
+/**
+ * Convex bezel height field with 1.4 centre flatness (1 / 1.4 = 0.7142857142857143),
+ * ported from liquidglass.onemorethink.dev v4.0 (`controls/glass/runtime.ts`).
+ */
+export function convexLensHeight(distanceInside: number, bezel: number): number {
+  const t = clamp(distanceInside / Math.max(bezel, 1e-3), 0, 1)
+  const u = 1 - t ** (1 / 1.4)
+  return Math.sqrt(Math.max(0, 1 - u * u))
+}
+
 function bevelProfile(bezel: number, thickness: number, ior: number) {
   const N = 256
   const out = new Float32Array(N)
+  const flatExp = 1 / 1.4
   for (let i = 0; i < N; i++) {
     const t = Math.max(0.002, i / (N - 1))
-    const q = 1 - t
-    const base = 1 - q ** 4
-    const height = base ** 0.25
-    const slope = q ** 3 / Math.max(1e-4, base ** 0.75)
+    const tf = t ** flatExp
+    const u = 1 - tf
+    const height = Math.sqrt(Math.max(1e-5, 1 - u * u))
+    // Derivative dh/dt of sqrt(1 - (1 - t^(1/1.4))^2)
+    const slope = (u * flatExp * t ** (flatExp - 1)) / Math.max(1e-3, height)
     const incident = Math.atan(slope)
     const refracted = Math.asin(Math.sin(incident) / ior)
-    out[i] = Math.tan(incident - refracted) * thickness * (0.35 + 0.65 * height)
+    out[i] = Math.tan(incident - refracted) * thickness * (0.38 + 0.62 * height)
   }
   return (distance: number) => {
     if (distance < 0 || distance >= bezel) return 0
@@ -194,12 +260,7 @@ function bake(
       const px = ((x + 0.5) * W) / cw - W / 2
       const py = ((y + 0.5) * H) / ch - H / 2
 
-      const qx = Math.abs(px) - (hw - radius)
-      const qy = Math.abs(py) - (hh - radius)
-      const ox = Math.max(qx, 0)
-      const oy = Math.max(qy, 0)
-      const len = Math.hypot(ox, oy)
-      const d = radius - (len + Math.min(Math.max(qx, qy), 0))
+      const { d, nx, ny } = squircleInsideDistance(px, py, hw, hh, radius, 0.8125)
 
       if (d > flat) {
         inside[y * cw + x] = 1
@@ -207,19 +268,6 @@ function bake(
       }
       const i = y * cw + x
       outer[edges++] = i
-
-      let nx: number
-      let ny: number
-      if (len > 0) {
-        nx = (ox / len) * Math.sign(px)
-        ny = (oy / len) * Math.sign(py)
-      } else if (qx > qy) {
-        nx = Math.sign(px)
-        ny = 0
-      } else {
-        nx = 0
-        ny = Math.sign(py)
-      }
 
       if (dx && dy && shift) {
         const u = d / shape.bezel
@@ -248,15 +296,21 @@ function bake(
       }
 
       if (rimA && d >= -px1) {
-        // Pure zakisheriff/Liquid-Glass diagonal Fresnel specular rim (hottest at upper-left & lower-right)
+        // Upgraded Fresnel rim inspired by liquidglass.onemorethink.dev:
+        // sharper 3rd-power twin-lobe specular + subtle warm underside caustic bounce
         const facing = -(nx + ny) * Math.SQRT1_2
-        const light =
-          0.22 + 0.78 * Math.abs(facing) ** 2.2 * (facing > 0 ? 1 : 0.62)
-        const hair = Math.max(0.55, px1 * 0.75)
+        const lobe = Math.abs(facing) ** 2.6
+        const light = 0.2 + 0.8 * lobe * (facing > 0 ? 1.05 : 0.64)
+        const hair = Math.max(0.55, px1 * 0.72)
         const line = Math.exp(-(((d - hair) / hair) ** 2))
-        const innerGlow = Math.exp(-((d / (shape.bezel * 0.55)) ** 2)) * 0.14
+        const innerGlow = Math.exp(-((d / (shape.bezel * 0.52)) ** 2)) * 0.16
+        const bottomCaustic = ny > 0 ? ny * Math.exp(-(((d - shape.bezel * 0.28) / (shape.bezel * 0.3)) ** 2)) * 0.14 : 0
         const edgeAA = clamp(d / px1 + 1, 0, 1)
-        rimA[i] = clamp((line * (lens ? 0.95 : 0.7) + innerGlow) * light * edgeAA, 0, 1)
+        rimA[i] = clamp(
+          (line * (lens ? 0.96 : 0.78) + innerGlow + bottomCaustic) * light * edgeAA,
+          0,
+          1,
+        )
         if (rimHue) rimHue[i] = Math.atan2(ny, nx)
       }
     }
@@ -663,19 +717,24 @@ export function useLiquidRefraction(
   mirrorControllerRef?: React.MutableRefObject<MirrorController | null>,
 ) {
   const signature = JSON.stringify(shape)
+  const mirrorActiveRef = useRef(mirrorActive)
+  useEffect(() => {
+    mirrorActiveRef.current = mirrorActive
+  }, [mirrorActive])
 
   useEffect(() => {
     const element = ref.current
     if (!element || !enabled) return
 
-    const hasMirror = Boolean(shape.copy && mirror?.current)
-    const bendCopy = hasMirror && shape.copy === 'refract'
-    const refractBackdrop = !hasMirror || (bendCopy && !shape.copyOnly)
+    const parsedShape = JSON.parse(signature) as GlassShape
+    const hasMirror = Boolean(parsedShape.copy && mirror?.current)
+    const bendCopy = hasMirror && parsedShape.copy === 'refract'
+    const refractBackdrop = !hasMirror || (bendCopy && !parsedShape.copyOnly)
     const needBaseFilter = refractBackdrop && !hasMirror
 
     let pad = 0
-    let zoom = shape.zoom ?? 1
-    let zoomX = shape.zoomX ?? zoom
+    let zoom = parsedShape.zoom ?? 1
+    let zoomX = parsedShape.zoomX ?? zoom
     let copyFilter = ''
     let fits = 0
     let gone = false
@@ -693,7 +752,7 @@ export function useLiquidRefraction(
       if (!width || !height) return
       const run = ++fits
       const radius = cornerRadius(element, width, height)
-      const resolved = resolve(shape, width, height)
+      const resolved = resolve(parsedShape, width, height)
       if (hasMirror) {
         pad = Math.ceil(Math.min(width, height) * 0.45 + 6)
         zoom = resolved.zoom
@@ -702,13 +761,13 @@ export function useLiquidRefraction(
 
       const none = Promise.resolve(null)
       Promise.all([
-        glassFor(width, height, radius, shape, 0, false, needBaseFilter, true),
+        glassFor(width, height, radius, parsedShape, 0, false, needBaseFilter, true),
         bendCopy
           ? glassFor(
               width,
               height,
               radius,
-              { ...shape, zoom: 1, zoomX: 1 },
+              { ...parsedShape, zoom: 1, zoomX: 1 },
               pad,
               true,
               true,
@@ -720,7 +779,12 @@ export function useLiquidRefraction(
               width,
               height,
               radius,
-              { ...shape, zoom: 1, zoomX: 1, strength: (shape.strength ?? 1) * 0.45 },
+              {
+                ...parsedShape,
+                zoom: 1,
+                zoomX: 1,
+                strength: (parsedShape.strength ?? 1) * 0.45,
+              },
               0,
               false,
               true,
@@ -742,7 +806,7 @@ export function useLiquidRefraction(
             hasMirror && behindBaked ? behindBaked.filter : baseBaked.filter
           if (filterUrl) {
             element.style.setProperty('--lg-refraction', filterUrl)
-            element.setAttribute('data-lg-refract', shape.kind ?? 'surface')
+            element.setAttribute('data-lg-refract', parsedShape.kind ?? 'surface')
           }
         }
       })
@@ -755,7 +819,7 @@ export function useLiquidRefraction(
         mirror.current,
         () => pad,
         () => (zoomX === zoom ? zoom : [zoomX, zoom]),
-        mirrorActive ?? (() => true),
+        () => (mirrorActiveRef.current ? mirrorActiveRef.current() : true),
       )
       if (mirrorControllerRef) mirrorControllerRef.current = controller
     }
@@ -791,6 +855,5 @@ export function useLiquidRefraction(
       element.style.removeProperty('--lg-refraction')
       element.removeAttribute('data-lg-refract')
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, signature])
+  }, [enabled, mirror, mirrorControllerRef, ref, signature])
 }

@@ -14,47 +14,48 @@ import { useLiquidRefraction } from '@/components/layout/liquid-glass/refraction
 import {
   beginGlassInteraction,
   clamp,
+  clampSwitchDragPos,
+  createFlickTracker,
   createJelly,
   createSpring,
   paintAfterSprings,
   prefersReducedMotion,
-  rubberband,
   springFrom,
+  SPRINGS,
 } from '@/components/layout/liquid-glass/spring'
+import {
+  drawCapsule,
+  getSharedWebGLControlsRenderer,
+  morphSwitchOptics,
+} from '@/components/layout/liquid-glass/webgl-controls'
 
 /**
- * Bounded iOS-style rubberband clamping for switch thumb drag position.
- * Tracks 1:1 inside [0, 1] and asymptotically resists beyond either end by strictly
- * less than `maxOvershootPos` so the thumb can never leave the switch track no matter
- * how far the pointer moves across the screen.
+ * Spring feel & gesture tuning combining Apple iOS 26 + liquidglass.onemorethink.dev v4.0:
+ *  - press:   controlPress (omega 16, zeta 0.60) — lively lens swell
+ *  - release: duration 0.48s, bounce 0.36 (zeta = 0.64) — smooth porcelain settle
+ *  - toggle:  duration 0.36s, bounce 0.26 (zeta = 0.74) — crisp cross-track travel
+ *  - track:   duration 0.14s, bounce 0.00 (zeta = 1.00) — tight finger tracking
+ *  - glow:    duration 0.36s, bounce 0.00 (zeta = 1.00) — smooth track tint fill
+ *  - flick:   speed >= 0.11 px/ms over 80ms window commits toggle in flick direction
  */
-export function clampSwitchDragPos(
-  raw: number,
-  maxOvershootPos: number,
-): number {
-  const limit = Math.max(0, maxOvershootPos)
-  if (raw < 0) return rubberband(raw, limit, 0.45)
-  if (raw > 1) return 1 + rubberband(raw - 1, limit, 0.45)
-  return raw
-}
-
-/**
- * Exact 9und30/glassy-liquid `#c-switch` (`GlassSwitchElement` + `ThumbLens`)
- * dimensions and SwiftUI-parameterized spring presets (MIT License):
- *  - press:   duration 0.22s, bounce 0.18 (zeta = 0.82)
- *  - release: duration 0.50s, bounce 0.38 (zeta = 0.62) — gel-like overshoot landing
- *  - toggle:  duration 0.36s, bounce 0.26 (zeta = 0.74) — lively travel with soft bounce
- *  - track:   duration 0.16s, bounce 0.00 (zeta = 1.00) — crisp finger tracking
- *  - glow:    duration 0.40s, bounce 0.00 (zeta = 1.00) — smooth green fill transition
- */
-const PRESS = springFrom(0.22, 1 - 0.18)
-const RELEASE = springFrom(0.5, 1 - 0.38)
+const PRESS = SPRINGS.controlPress
+const RELEASE = springFrom(0.48, 1 - 0.36)
 const TOGGLE = springFrom(0.36, 1 - 0.26)
-const TRACK = springFrom(0.16, 1)
-const GLOW = springFrom(0.4, 1)
+const TRACK = springFrom(0.14, 1)
+const GLOW = springFrom(0.36, 1)
+const FLICK_SPEED = 0.11
 
 type GlassSwitchProps = Omit<SwitchProps, 'onBlur' | 'onFocus'> &
   Pick<React.InputHTMLAttributes<HTMLInputElement>, 'onBlur' | 'onFocus'>
+
+function parseHexRgb(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '')
+  return [
+    parseInt(clean.slice(0, 2), 16),
+    parseInt(clean.slice(2, 4), 16),
+    parseInt(clean.slice(4, 6), 16),
+  ]
+}
 
 export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
   (
@@ -86,8 +87,8 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
         : undefined
     const isDark = useTheme().palette.mode === 'dark'
 
-    // Exact 9und30 medium geometry (64x28 track, 38x24 resting thumb, 58x38 lifted glass lens, 2px inset)
-    // and proportional compact geometry for size="small" (48x22 track, 28x18 thumb, 44x29 lens, 2px inset).
+    // Medium geometry (64x28 track, 38x24 resting thumb, 58x38 lifted crystal lens, 2px inset)
+    // and compact geometry for size="small" (48x22 track, 28x18 thumb, 44x29 lens, 2px inset).
     const isSmall = size === 'small'
     const trackWidth = isSmall ? 48 : 64
     const trackHeight = isSmall ? 22 : 28
@@ -100,33 +101,40 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
     const maxOvershootPx = isSmall ? 2.5 : 3
     const maxOvershootPos = maxOvershootPx / travel
 
+    // Generous WebGL canvas overhang so lifted 1.55x refractive lens + dual SDF shadow never clip
+    const padX = isSmall ? 15 : 18
+    const padY = isSmall ? 13 : 16
+    const canvasWidth = trackWidth + padX * 2
+    const canvasHeight = trackHeight + padY * 2
+
     const rootRef = useRef<HTMLSpanElement>(null)
     const inputRef = useRef<HTMLInputElement>(null)
+    const webglCanvasRef = useRef<HTMLCanvasElement>(null)
     const fillRef = useRef<HTMLSpanElement>(null)
     const thumbRef = useRef<HTMLSpanElement>(null)
     const solidRef = useRef<HTMLSpanElement>(null)
     const lensShadowRef = useRef<HTMLSpanElement>(null)
     const lensGlassRef = useRef<HTMLSpanElement>(null)
-    const syncRef = useRef<((checked: boolean, userTriggered: boolean) => void) | null>(
-      null,
-    )
+    const syncRef = useRef<
+      ((checked: boolean, userTriggered: boolean) => void) | null
+    >(null)
 
     useImperativeHandle(forwardedRef, () => inputRef.current!)
 
     const [uncontrolled, setUncontrolled] = useState(Boolean(defaultChecked))
     const checked = checkedProp ?? uncontrolled
-    const latestRef = useRef({ checked, disabled })
-    latestRef.current = { checked, disabled }
+    const isErrorColor = color === 'error'
+    const latestRef = useRef({ checked, disabled, isDark, isErrorColor })
+    latestRef.current = { checked, disabled, isDark, isErrorColor }
 
-    // Real optical clear Liquid Glass lens matching 9und30 ThumbLens (bezel 11, refraction ~10, zoom 1.14).
-    // Globally cached in refraction.ts so all 40+ switches share ONE single 58x38 SVG filter & rim PNG.
+    // SVG/CSS fallback optical lens (active if WebGL2 is unavailable or context lost)
     const lensShape = useMemo(
       () => ({
         kind: 'lens' as const,
         bezel: isSmall ? 9 : 11,
         thickness: isSmall ? 9 : 11,
         zoom: 1.14,
-        dispersion: 0.35,
+        dispersion: 0.42,
         strength: 1,
       }),
       [isSmall],
@@ -136,20 +144,36 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
     useLayoutEffect(() => {
       const root = rootRef.current
       const input = inputRef.current
+      const webglCanvas = webglCanvasRef.current
       const fill = fillRef.current
       const thumb = thumbRef.current
       const solid = solidRef.current
       const lensShadow = lensShadowRef.current
       const lensGlass = lensGlassRef.current
-      if (!root || !input || !fill || !thumb || !solid || !lensShadow || !lensGlass) {
+      if (
+        !root ||
+        !input ||
+        !fill ||
+        !thumb ||
+        !solid ||
+        !lensShadow ||
+        !lensGlass
+      ) {
         return
       }
+
+      const renderer = getSharedWebGLControlsRenderer()
+      const backdropCanvas = renderer ? document.createElement('canvas') : null
+      let webglReady = false
 
       const state = {
         pos: latestRef.current.checked ? 1 : 0,
         on: latestRef.current.checked ? 1 : 0,
         lift: 0,
         stretch: 0,
+        lightX: -0.68,
+        lightY: -0.73,
+        lightMix: 0,
       }
       let wasLifted = false
       let moveFrame = 0
@@ -158,22 +182,129 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
       let clickTimer = 0
       let suppressClick = false
       let committingPointer = false
+      const flick = createFlickTracker(80)
       let drag: {
         id: number
         startX: number
         startPos: number
         moved: boolean
         slop: number
+        boxLeft: number
+        boxTop: number
+        boxWidth: number
+        boxHeight: number
         releaseInteraction: () => void
       } | null = null
+
+      const drawTrackBackdrop = (
+        canvas: HTMLCanvasElement,
+        dpr: number,
+        onVal: number,
+        dark: boolean,
+        errorColor: boolean,
+      ) => {
+        const pw = Math.round(canvasWidth * dpr)
+        const ph = Math.round(canvasHeight * dpr)
+        if (canvas.width !== pw || canvas.height !== ph) {
+          canvas.width = pw
+          canvas.height = ph
+        }
+        const ctx = canvas.getContext('2d')
+        if (!ctx) return
+        ctx.save()
+        ctx.scale(dpr, dpr)
+        ctx.clearRect(0, 0, canvasWidth, canvasHeight)
+
+        // Base off track (iOS 26 / onemorethink calibrated neutral fill)
+        drawCapsule(ctx, padX, padY, trackWidth, trackHeight, trackHeight / 2)
+        ctx.fillStyle = dark
+          ? 'rgba(120, 120, 128, 0.40)'
+          : 'rgba(120, 120, 128, 0.22)'
+        ctx.fill()
+
+        // Active colored track fill
+        if (onVal > 0.002) {
+          const onHex = errorColor
+            ? dark
+              ? '#FF453A'
+              : '#FF3B30'
+            : dark
+              ? '#30D158'
+              : '#34C759'
+          const [r, g, b] = parseHexRgb(onHex)
+          drawCapsule(ctx, padX, padY, trackWidth, trackHeight, trackHeight / 2)
+          ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${clamp(onVal, 0, 1).toFixed(3)})`
+          ctx.fill()
+        }
+
+        // Subtle inner rim & top recess inside the track so the magnifying glass bends real detail!
+        ctx.save()
+        drawCapsule(ctx, padX, padY, trackWidth, trackHeight, trackHeight / 2)
+        ctx.clip()
+
+        const grad = ctx.createLinearGradient(0, padY, 0, padY + trackHeight)
+        grad.addColorStop(0, dark ? 'rgba(0,0,0,0.24)' : 'rgba(0,0,0,0.10)')
+        grad.addColorStop(0.28, 'rgba(0,0,0,0)')
+        grad.addColorStop(0.82, 'rgba(255,255,255,0)')
+        grad.addColorStop(
+          1,
+          dark ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.28)',
+        )
+        ctx.fillStyle = grad
+        ctx.fillRect(padX, padY, trackWidth, trackHeight)
+
+        // Subtle iOS on/off indicator glyphs inside track (visibly refracted by clear glass lens!)
+        const glyphAlphaOff = clamp(1 - onVal * 1.4, 0, 1) * (dark ? 0.34 : 0.24)
+        const glyphAlphaOn = clamp((onVal - 0.2) * 1.4, 0, 1) * 0.65
+        if (glyphAlphaOn > 0.01) {
+          ctx.strokeStyle = `rgba(255, 255, 255, ${glyphAlphaOn.toFixed(3)})`
+          ctx.lineWidth = isSmall ? 1.4 : 1.7
+          ctx.lineCap = 'round'
+          const lx = padX + (isSmall ? 9.5 : 12.5)
+          const lh = isSmall ? 6.5 : 8.5
+          ctx.beginPath()
+          ctx.moveTo(lx, padY + (trackHeight - lh) / 2)
+          ctx.lineTo(lx, padY + (trackHeight + lh) / 2)
+          ctx.stroke()
+        }
+        if (glyphAlphaOff > 0.01) {
+          ctx.strokeStyle = dark
+            ? `rgba(255, 255, 255, ${glyphAlphaOff.toFixed(3)})`
+            : `rgba(60, 60, 67, ${glyphAlphaOff.toFixed(3)})`
+          ctx.lineWidth = isSmall ? 1.3 : 1.5
+          const rx = padX + trackWidth - (isSmall ? 9.5 : 12.5)
+          const cr = isSmall ? 3.2 : 4.1
+          ctx.beginPath()
+          ctx.arc(rx, padY + trackHeight / 2, cr, 0, Math.PI * 2)
+          ctx.stroke()
+        }
+
+        // Crisp inner hairline border
+        drawCapsule(
+          ctx,
+          padX + 0.5,
+          padY + 0.5,
+          trackWidth - 1,
+          trackHeight - 1,
+          (trackHeight - 1) / 2,
+        )
+        ctx.strokeStyle = dark
+          ? 'rgba(255, 255, 255, 0.10)'
+          : 'rgba(0, 0, 0, 0.06)'
+        ctx.lineWidth = 1
+        ctx.stroke()
+
+        ctx.restore()
+        ctx.restore()
+      }
 
       const paint = () => {
         const reduced = prefersReducedMotion()
         const liftVal = reduced ? 0 : clamp(state.lift, 0, 1.25)
-        const stretchVal = reduced ? 0 : clamp(state.stretch, 0, 0.25) * clamp(liftVal, 0, 1)
+        const stretchVal = reduced
+          ? 0
+          : clamp(state.stretch, 0, 0.25) * clamp(liftVal, 0, 1)
 
-        // Exact 9und30 ThumbLens transform: centered around exact cy = trackHeight / 2 so
-        // top/bottom/left/right margins are 100% symmetric at every DPI (including 125% Windows scaling).
         const safePos = clamp(
           state.pos,
           -maxOvershootPos * 1.35,
@@ -181,41 +312,94 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
         )
         const cx = inset + restWidth / 2 + safePos * travel
         const cy = trackHeight / 2
+
+        const lifted = !reduced && liftVal > 0.008
+        if (lifted !== wasLifted) {
+          wasLifted = lifted
+          root.toggleAttribute('data-lifted', lifted)
+        }
+
+        // Primary path: Shared WebGL2 `#version 300 es` convex optical lens renderer
+        if (renderer && webglCanvas && backdropCanvas && !reduced) {
+          const dpr = Math.min(window.devicePixelRatio || 1, 2)
+          const { isDark: dark, isErrorColor: errCol } = latestRef.current
+          drawTrackBackdrop(backdropCanvas, dpr, state.on, dark, errCol)
+
+          const optics = morphSwitchOptics(
+            liftVal,
+            stretchVal,
+            restWidth,
+            restHeight,
+            liftedWidth,
+            liftedHeight,
+          )
+          const lw = restWidth * optics.scaleX
+          const lh = restHeight * optics.scaleY
+
+          const ok = renderer.render(webglCanvas, backdropCanvas, {
+            canvasWidth,
+            canvasHeight,
+            dpr,
+            cx: padX + cx,
+            cy: padY + cy,
+            lensWidth: lw,
+            lensHeight: lh,
+            radius: lh / 2,
+            squircle: 0.25,
+            bezel: optics.bezel,
+            refraction: optics.refraction,
+            dispersion: optics.dispersion,
+            magnify: optics.magnify,
+            frost: optics.frost,
+            blurCenter: optics.blurCenter,
+            blurEdge: optics.blurEdge,
+            lightX: state.lightX,
+            lightY: state.lightY,
+            lightMix: state.lightMix,
+            pressGlow: clamp(liftVal, 0, 1),
+            isDark: dark,
+          })
+
+          if (ok) {
+            if (!webglReady) {
+              webglReady = true
+              root.setAttribute('data-webgl-ready', '')
+            }
+            return
+          }
+        }
+
+        // Seamless CSS/SVG fallback (zero blank frames, reduced-motion, or non-WebGL2)
+        if (webglReady) {
+          webglReady = false
+          root.removeAttribute('data-webgl-ready')
+        }
+
         const sx =
           (restWidth / liftedWidth + (1 - restWidth / liftedWidth) * liftVal) *
           (1 + stretchVal)
         const sy =
-          (restHeight / liftedHeight + (1 - restHeight / liftedHeight) * liftVal) /
+          (restHeight / liftedHeight +
+            (1 - restHeight / liftedHeight) * liftVal) /
           Math.sqrt(1 + stretchVal)
 
         thumb.style.transform = `translate3d(${(cx - liftedWidth / 2).toFixed(2)}px, ${(cy - liftedHeight / 2).toFixed(2)}px, 0px) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`
-
         fill.style.opacity = clamp(state.on, 0, 1).toFixed(3)
 
-        // Exact 9und30 solid-to-clear-glass crossfade curve
         const solidOp = reduced ? 1 : clamp(1 - liftVal * 1.7, 0, 1)
         const glassOp = reduced ? 0 : clamp(liftVal * 4, 0, 1)
         solid.style.opacity = solidOp.toFixed(3)
 
-        const lifted = glassOp > 0.002
-        if (lifted !== wasLifted) {
-          wasLifted = lifted
-          root.toggleAttribute('data-lifted', lifted)
-          const vis = lifted ? 'visible' : 'hidden'
-          lensShadow.style.visibility = vis
-          lensGlass.style.visibility = vis
-        }
-        if (lifted) {
-          const opStr = glassOp.toFixed(3)
-          lensShadow.style.opacity = opStr
-          lensGlass.style.opacity = opStr
-        } else {
-          lensShadow.style.opacity = '0'
-          lensGlass.style.opacity = '0'
-        }
+        const showLens = glassOp > 0.002
+        const vis = showLens ? 'visible' : 'hidden'
+        lensShadow.style.visibility = vis
+        lensGlass.style.visibility = vis
+        const opStr = showLens ? glassOp.toFixed(3) : '0'
+        lensShadow.style.opacity = opStr
+        lensGlass.style.opacity = opStr
       }
 
-      // Exact 9und30 velocity-driven liquid gel stretch (max 0.25 at ~500px/s)
+      // Velocity-driven liquid gel stretch (max 0.25 at ~500px/s)
       const jelly = createJelly(
         (val) => {
           state.stretch = val
@@ -267,7 +451,6 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
         const target = nextChecked ? 1 : 0
         const changed = posSpring.target !== target
         if (changed && !userTriggered && !prefersReducedMotion()) {
-          // Exact 9und30 external/keyboard toggle rhythm: lift for 180ms while gliding across
           pressThumb()
           releaseThumb(180)
         }
@@ -278,6 +461,19 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
       }
       syncRef.current = sync
       paint()
+
+      const updatePointerLight = (
+        clientX: number,
+        clientY: number,
+        boxLeft: number,
+        boxTop: number,
+        boxW: number,
+        boxH: number,
+      ) => {
+        state.lightX = clamp(((clientX - boxLeft) / Math.max(1, boxW) - 0.5) * 2, -1, 1)
+        state.lightY = clamp(((clientY - boxTop) / Math.max(1, boxH) - 0.5) * 2, -1, 1)
+        state.lightMix = 1
+      }
 
       const onDown = (event: PointerEvent) => {
         if (
@@ -290,12 +486,27 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
         }
         clearTimeout(clickTimer)
         suppressClick = false
+        flick.reset()
+        flick.push(event.clientX, event.timeStamp || performance.now())
+        const box = root.getBoundingClientRect()
+        updatePointerLight(
+          event.clientX,
+          event.clientY,
+          box.left,
+          box.top,
+          box.width,
+          box.height,
+        )
         drag = {
           id: event.pointerId,
           startX: event.clientX,
           startPos: posSpring.value,
           moved: false,
           slop: event.pointerType === 'mouse' ? 6 : 10,
+          boxLeft: box.left,
+          boxTop: box.top,
+          boxWidth: box.width,
+          boxHeight: box.height,
           releaseInteraction: beginGlassInteraction(),
         }
         try {
@@ -304,12 +515,25 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
           // Ignore
         }
         pressThumb()
+        paint()
       }
 
       const onMove = (event: PointerEvent) => {
         if (!drag || event.pointerId !== drag.id) return
+        flick.push(event.clientX, event.timeStamp || performance.now())
+        updatePointerLight(
+          event.clientX,
+          event.clientY,
+          drag.boxLeft,
+          drag.boxTop,
+          drag.boxWidth,
+          drag.boxHeight,
+        )
         const dx = event.clientX - drag.startX
-        if (!drag.moved && Math.abs(dx) <= drag.slop) return
+        if (!drag.moved && Math.abs(dx) <= drag.slop) {
+          paintAfterSprings(paint)
+          return
+        }
         drag.moved = true
         latestMoveX = event.clientX
         if (moveFrame) return
@@ -329,7 +553,10 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
       const finishPointer = (event: PointerEvent, cancelled: boolean) => {
         if (!drag || event.pointerId !== drag.id) return
         const { moved, releaseInteraction } = drag
+        const flickVel = flick.velocity(event.timeStamp || performance.now())
+        flick.reset()
         drag = null
+        state.lightMix = 0
         cancelAnimationFrame(moveFrame)
         moveFrame = 0
         releaseInteraction()
@@ -353,7 +580,15 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
           return
         }
 
-        const next = moved ? posSpring.target > 0.5 : !current
+        // Apple-style flick gesture: fast horizontal flick (>= 0.11 px/ms) commits in flick direction
+        let next: boolean
+        if (!moved) {
+          next = !current
+        } else if (Math.abs(flickVel) >= FLICK_SPEED) {
+          next = flickVel > 0
+        } else {
+          next = posSpring.target > 0.5
+        }
 
         suppressClick = true
         clickTimer = window.setTimeout(() => {
@@ -361,12 +596,10 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
         }, 400)
 
         if (moved) {
-          // Exact 9und30 drag release: settle immediately with gel bounce
           releaseThumb(0)
         } else {
-          // Exact 9und30 tap rhythm: keep crystal glass lifted 260ms so it visibly glides across
-          // as liquid glass before landing with soft gel overshoot!
-          releaseThumb(260)
+          // Keep crystal refractive droplet lifted briefly on tap so it visibly glides across
+          releaseThumb(250)
         }
 
         const nextTarget = next ? 1 : 0
@@ -391,6 +624,8 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
         if (!drag) return
         const { id, releaseInteraction } = drag
         drag = null
+        state.lightMix = 0
+        flick.reset()
         cancelAnimationFrame(moveFrame)
         moveFrame = 0
         releaseInteraction()
@@ -422,7 +657,6 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
           !latestRef.current.disabled &&
           event.target === input
         ) {
-          // Label click or keyboard activation
           pressThumb()
           releaseThumb(180)
         }
@@ -459,6 +693,7 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
         }
         syncRef.current = null
         root.removeAttribute('data-lifted')
+        root.removeAttribute('data-webgl-ready')
         posSpring.stop()
         onSpring.stop()
         liftSpring.stop()
@@ -474,13 +709,21 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
         input.removeEventListener('keydown', onKey)
       }
     }, [
+      canvasHeight,
+      canvasWidth,
       inset,
+      isDark,
+      isErrorColor,
+      isSmall,
       liftedHeight,
       liftedWidth,
       maxOvershootPos,
+      padX,
+      padY,
       restHeight,
       restWidth,
       trackHeight,
+      trackWidth,
       travel,
     ])
 
@@ -538,11 +781,25 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
           }}
           className="zay-lg-switch__input"
         />
+
+        {/* Shared WebGL2 (#version 300 es) optical Liquid Glass layer (free at rest) */}
+        <canvas
+          ref={webglCanvasRef}
+          className="zay-lg-switch__webgl"
+          aria-hidden="true"
+          style={{
+            left: -padX,
+            top: -padY,
+            width: canvasWidth,
+            height: canvasHeight,
+          }}
+        />
+
+        {/* Zero-flash DOM + SVG refraction fallback (hidden seamlessly once WebGL2 paints frame 1) */}
         <span className="zay-lg-switch__track" aria-hidden="true">
           <span ref={fillRef} className="zay-lg-switch__fill" />
         </span>
 
-        {/* Exact 9und30 ThumbLens: laid out at lifted size (58x38) and scaled symmetrically around cy = H/2 */}
         <span
           ref={thumbRef}
           className="zay-lg-switch__thumb"

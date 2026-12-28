@@ -1,9 +1,13 @@
 /**
- * Liquid Glass touch response: the shape swells under the pointer, leans and
- * stretches toward a drag like a droplet held by surface tension, lights up
- * where touched (--lg-x / --lg-y), and lets go with a soft jelly wobble.
+ * Liquid Glass pointer-tracking rim lighting (`HYBRID` surface) and elastic touch response.
  *
- * Ported from zakisheriff/Liquid-Glass (MIT License, Copyright (c) 2026 Zaki Sheriff).
+ * Upgraded with optical interaction physics from `liquidglass.onemorethink.dev` v4.0:
+ * - `useGlassPointerLight`: tracks pointer azimuth (`--lg-angle`) & position (`--lg-x`, `--lg-y`)
+ *   ONLY while the cursor is inside the glass surface (rAF-throttled, 0% idle GPU/CPU cost)
+ *   so every glass button, segmented control, and floating pill header catches directional
+ *   twin-lobe specular light as the cursor glides across it.
+ * - `useGlassPress`: wobbly gel hover swell (`hoverX`/`hoverY`), tactile press stretch & lean
+ *   (`PULL`), Gaussian radial press bloom (`data-pressed`), and damped spring wobble release.
  */
 import { useEffect } from 'react'
 
@@ -11,6 +15,7 @@ import {
   beginGlassInteraction,
   createSpring,
   paintAfterSprings,
+  prefersReducedMotion,
   rubberband,
   springFrom,
   SPRINGS,
@@ -18,8 +23,90 @@ import {
 
 const FOLLOW = springFrom(0.2, 0.82)
 
+export interface PointerLightOptions {
+  disabled?: boolean
+}
+
+/**
+ * Drives pointer-following directional rim specular (`--lg-angle`) and surface glow
+ * (`--lg-x`, `--lg-y`, `data-hovered`) for HYBRID Liquid Glass surfaces.
+ */
+export function useGlassPointerLight(
+  ref: React.RefObject<HTMLElement | null>,
+  options: PointerLightOptions = {},
+) {
+  const { disabled = false } = options
+
+  useEffect(() => {
+    const el = ref.current
+    if (!el || disabled) return
+
+    let moveFrame = 0
+    let latestEvent: PointerEvent | null = null
+    let cachedRect: DOMRect | null = null
+
+    const update = (event: PointerEvent) => {
+      const box = cachedRect ?? el.getBoundingClientRect()
+      if (!box.width || !box.height) return
+      const rx = (event.clientX - box.left) / box.width
+      const ry = (event.clientY - box.top) / box.height
+      const dx = rx - 0.5
+      const dy = ry - 0.5
+      // CSS conic-gradient 0deg is 12 o'clock clockwise; atan2(dy, dx) + 90deg aligns glare to pointer
+      const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI + 90
+      el.style.setProperty('--lg-x', `${(rx * 100).toFixed(1)}%`)
+      el.style.setProperty('--lg-y', `${(ry * 100).toFixed(1)}%`)
+      el.style.setProperty('--lg-angle', `${angleDeg.toFixed(1)}deg`)
+    }
+
+    const onEnter = (event: PointerEvent) => {
+      if (prefersReducedMotion()) return
+      cachedRect = el.getBoundingClientRect()
+      el.setAttribute('data-hovered', '')
+      update(event)
+    }
+
+    const onMove = (event: PointerEvent) => {
+      if (prefersReducedMotion()) return
+      latestEvent = event
+      if (moveFrame) return
+      moveFrame = requestAnimationFrame(() => {
+        moveFrame = 0
+        if (latestEvent) {
+          const ev = latestEvent
+          latestEvent = null
+          update(ev)
+        }
+      })
+    }
+
+    const onLeave = () => {
+      cancelAnimationFrame(moveFrame)
+      moveFrame = 0
+      latestEvent = null
+      cachedRect = null
+      el.removeAttribute('data-hovered')
+    }
+
+    el.addEventListener('pointerenter', onEnter, { passive: true })
+    el.addEventListener('pointermove', onMove, { passive: true })
+    el.addEventListener('pointerleave', onLeave, { passive: true })
+    el.addEventListener('pointercancel', onLeave, { passive: true })
+
+    return () => {
+      cancelAnimationFrame(moveFrame)
+      el.removeAttribute('data-hovered')
+      el.removeEventListener('pointerenter', onEnter)
+      el.removeEventListener('pointermove', onMove)
+      el.removeEventListener('pointerleave', onLeave)
+      el.removeEventListener('pointercancel', onLeave)
+    }
+  }, [ref, disabled])
+}
+
 export interface PressOptions {
   grow?: number
+  hoverGrow?: number
   lean?: number
   stretch?: number
   disabled?: boolean
@@ -29,7 +116,15 @@ export function useGlassPress(
   ref: React.RefObject<HTMLElement | null>,
   options: PressOptions = {},
 ) {
-  const { grow, lean = 8, stretch = 0.18, disabled = false } = options
+  const {
+    grow,
+    hoverGrow = 0.024,
+    lean = 8,
+    stretch = 0.18,
+    disabled = false,
+  } = options
+
+  useGlassPointerLight(ref, { disabled })
 
   useEffect(() => {
     const el = ref.current
@@ -51,20 +146,38 @@ export function useGlassPress(
       el.style.translate = `${v.tx.toFixed(2)}px ${v.ty.toFixed(2)}px`
     }
 
-    const springs = (['sx', 'sy', 'tx', 'ty'] as const).map((key) =>
-      createSpring(key[0] === 's' ? 1 : 0, SPRINGS.release, (value) => {
-        v[key] = value
-        paintAfterSprings(paint)
-      }),
-    )
+    const sxSpring = createSpring(1, SPRINGS.release, (value) => {
+      v.sx = value
+      paintAfterSprings(paint)
+    })
+    const sySpring = createSpring(1, SPRINGS.release, (value) => {
+      v.sy = value
+      paintAfterSprings(paint)
+    })
+    const txSpring = createSpring(0, SPRINGS.release, (value) => {
+      v.tx = value
+      paintAfterSprings(paint)
+    })
+    const tySpring = createSpring(0, SPRINGS.release, (value) => {
+      v.ty = value
+      paintAfterSprings(paint)
+    })
 
-    const to = (targets: number[], feel: typeof SPRINGS.press) => {
-      springs.forEach((s, i) => {
-        s.tune(feel)
-        s.set(targets[i])
-      })
+    const to = (
+      targets: [number, number, number, number],
+      feel: typeof SPRINGS.press,
+    ) => {
+      sxSpring.tune(feel)
+      sySpring.tune(feel)
+      txSpring.tune(feel)
+      tySpring.tune(feel)
+      sxSpring.set(targets[0])
+      sySpring.set(targets[1])
+      txSpring.set(targets[2])
+      tySpring.set(targets[3])
     }
 
+    let hovered = false
     let pointer: {
       id: number
       x: number
@@ -77,14 +190,12 @@ export function useGlassPress(
     } | null = null
 
     const light = (event: PointerEvent, box: DOMRect) => {
-      el.style.setProperty(
-        '--lg-x',
-        `${(((event.clientX - box.left) / Math.max(1, box.width)) * 100).toFixed(1)}%`,
-      )
-      el.style.setProperty(
-        '--lg-y',
-        `${(((event.clientY - box.top) / Math.max(1, box.height)) * 100).toFixed(1)}%`,
-      )
+      const rx = (event.clientX - box.left) / Math.max(1, box.width)
+      const ry = (event.clientY - box.top) / Math.max(1, box.height)
+      const angleDeg = (Math.atan2(ry - 0.5, rx - 0.5) * 180) / Math.PI + 90
+      el.style.setProperty('--lg-x', `${(rx * 100).toFixed(1)}%`)
+      el.style.setProperty('--lg-y', `${(ry * 100).toFixed(1)}%`)
+      el.style.setProperty('--lg-angle', `${angleDeg.toFixed(1)}deg`)
     }
 
     const track = (event: PointerEvent) => {
@@ -125,6 +236,33 @@ export function useGlassPress(
       })
     }
 
+    const onEnter = (event: PointerEvent) => {
+      if (event.pointerType !== 'mouse' || pointer || prefersReducedMotion()) {
+        return
+      }
+      if (
+        (el as HTMLButtonElement).disabled ||
+        el.getAttribute('aria-disabled') === 'true'
+      ) {
+        return
+      }
+      hovered = true
+      if (hoverGrow > 0) {
+        // Subtle gel hover swell from liquidglass.onemorethink.dev (hoverX/hoverY)
+        sxSpring.tune(SPRINGS.hoverX)
+        sySpring.tune(SPRINGS.hoverY)
+        sxSpring.set(1 + hoverGrow)
+        sySpring.set(1 + hoverGrow * 0.85)
+      }
+    }
+
+    const onLeave = () => {
+      hovered = false
+      if (!pointer) {
+        to([1, 1, 0, 0], SPRINGS.release)
+      }
+    }
+
     const up = (event?: PointerEvent) => {
       if (!pointer || (event && event.pointerId !== pointer.id)) return
       const releaseInteraction = pointer.releaseInteraction
@@ -137,7 +275,11 @@ export function useGlassPress(
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', up)
       window.removeEventListener('pointercancel', up)
-      to([1, 1, 0, 0], SPRINGS.release)
+      if (hovered && hoverGrow > 0 && !prefersReducedMotion()) {
+        to([1 + hoverGrow, 1 + hoverGrow * 0.85, 0, 0], SPRINGS.release)
+      } else {
+        to([1, 1, 0, 0], SPRINGS.release)
+      }
     }
 
     const down = (event: PointerEvent) => {
@@ -167,23 +309,36 @@ export function useGlassPress(
       }
       el.dataset.pressed = ''
       light(event, box)
-      to([base, base, 0, 0], SPRINGS.press)
+      to([base, base, 0, 0], SPRINGS.controlPress)
       window.addEventListener('pointermove', move)
       window.addEventListener('pointerup', up)
       window.addEventListener('pointercancel', up)
     }
 
-    const blur = () => up()
+    const blur = () => {
+      hovered = false
+      up()
+    }
     const noDrag = (e: DragEvent) => e.preventDefault()
 
     el.setAttribute('data-lg-press', '')
     el.addEventListener('dragstart', noDrag)
+    el.addEventListener('pointerenter', onEnter, { passive: true })
+    el.addEventListener('pointerleave', onLeave, { passive: true })
     el.addEventListener('pointerdown', down)
     window.addEventListener('blur', blur)
 
     return () => {
       up()
-      springs.forEach((s) => s.stop())
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', up)
+      sxSpring.stop()
+      sySpring.stop()
+      txSpring.stop()
+      tySpring.stop()
+      el.removeEventListener('pointerenter', onEnter)
+      el.removeEventListener('pointerleave', onLeave)
       el.removeEventListener('pointerdown', down)
       el.removeEventListener('dragstart', noDrag)
       el.removeAttribute('data-lg-press')
@@ -191,5 +346,5 @@ export function useGlassPress(
       el.style.removeProperty('scale')
       el.style.removeProperty('translate')
     }
-  }, [ref, grow, lean, stretch, disabled])
+  }, [ref, grow, hoverGrow, lean, stretch, disabled])
 }

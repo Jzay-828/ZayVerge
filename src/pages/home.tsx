@@ -8,8 +8,6 @@ import {
 } from '@mui/icons-material'
 import {
   Box,
-  Button,
-  Checkbox,
   Dialog,
   DialogActions,
   DialogContent,
@@ -25,7 +23,7 @@ import { useLockFn } from 'ahooks'
 import { Suspense, lazy, useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { BasePage } from '@/components/base'
+import { BasePage, LiquidCheckbox, LiquidGlassButton } from '@/components/base'
 import { ClashModeCard } from '@/components/home/clash-mode-card'
 import { CurrentProxyCard } from '@/components/home/current-proxy-card'
 import { EnhancedCard } from '@/components/home/enhanced-card'
@@ -137,10 +135,10 @@ const HomeSettingsDialog = ({
     <Dialog open onClose={onClose} maxWidth="xs" fullWidth>
       <DialogTitle>{t('home.page.settings.title')}</DialogTitle>
       <DialogContent>
-        <FormGroup>
+        <FormGroup sx={{ gap: 0.75, py: 0.5 }}>
           <FormControlLabel
             control={
-              <Checkbox
+              <LiquidCheckbox
                 checked={cards.profile || false}
                 onChange={() => handleToggle('profile')}
               />
@@ -149,7 +147,7 @@ const HomeSettingsDialog = ({
           />
           <FormControlLabel
             control={
-              <Checkbox
+              <LiquidCheckbox
                 checked={cards.proxy || false}
                 onChange={() => handleToggle('proxy')}
               />
@@ -158,7 +156,7 @@ const HomeSettingsDialog = ({
           />
           <FormControlLabel
             control={
-              <Checkbox
+              <LiquidCheckbox
                 checked={cards.network || false}
                 onChange={() => handleToggle('network')}
               />
@@ -167,7 +165,7 @@ const HomeSettingsDialog = ({
           />
           <FormControlLabel
             control={
-              <Checkbox
+              <LiquidCheckbox
                 checked={cards.mode || false}
                 onChange={() => handleToggle('mode')}
               />
@@ -176,7 +174,7 @@ const HomeSettingsDialog = ({
           />
           <FormControlLabel
             control={
-              <Checkbox
+              <LiquidCheckbox
                 checked={cards.traffic || false}
                 onChange={() => handleToggle('traffic')}
               />
@@ -185,7 +183,7 @@ const HomeSettingsDialog = ({
           />
           <FormControlLabel
             control={
-              <Checkbox
+              <LiquidCheckbox
                 checked={cards.test || false}
                 onChange={() => handleToggle('test')}
               />
@@ -194,7 +192,7 @@ const HomeSettingsDialog = ({
           />
           <FormControlLabel
             control={
-              <Checkbox
+              <LiquidCheckbox
                 checked={cards.ip || false}
                 onChange={() => handleToggle('ip')}
               />
@@ -203,7 +201,7 @@ const HomeSettingsDialog = ({
           />
           <FormControlLabel
             control={
-              <Checkbox
+              <LiquidCheckbox
                 checked={cards.clashinfo || false}
                 onChange={() => handleToggle('clashinfo')}
               />
@@ -212,7 +210,7 @@ const HomeSettingsDialog = ({
           />
           <FormControlLabel
             control={
-              <Checkbox
+              <LiquidCheckbox
                 checked={cards.systeminfo || false}
                 onChange={() => handleToggle('systeminfo')}
               />
@@ -222,10 +220,12 @@ const HomeSettingsDialog = ({
         </FormGroup>
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose}>{t('shared.actions.cancel')}</Button>
-        <Button onClick={handleSave} color="primary">
+        <LiquidGlassButton variant="glass" size="sm" onClick={onClose}>
+          {t('shared.actions.cancel')}
+        </LiquidGlassButton>
+        <LiquidGlassButton variant="prominent" size="sm" onClick={handleSave}>
           {t('shared.actions.save')}
-        </Button>
+        </LiquidGlassButton>
       </DialogActions>
     </Dialog>
   )

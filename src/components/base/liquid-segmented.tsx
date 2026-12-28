@@ -1,10 +1,12 @@
 import { useTheme } from '@mui/material/styles'
 import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 
+import { useGlassPointerLight } from '@/components/layout/liquid-glass/press'
 import { useLiquidRefraction } from '@/components/layout/liquid-glass/refraction'
 import {
   beginGlassInteraction,
   clamp,
+  createFlickTracker,
   createJelly,
   createSpring,
   paintAfterSprings,
@@ -83,21 +85,21 @@ export function LiquidSegmented<T extends string = string>({
   })
   latestRef.current = { options, activeIndex, onChange, size }
 
-  // Clear optical lens matching 9und30/glassy-liquid GlassSegmented (refraction/bezel 10, zoom 1.15)
-  // baked with our pure luminous 2x-DPR diagonal Fresnel rim on the isolated glass layer.
+  // Clear G2-squircle optical lens upgraded with 1/1.4 convex bezel profile + spectral dispersion
   const lensShape = useMemo(
     () => ({
       kind: 'lens' as const,
-      bezel: size === 'sm' ? 9 : 10,
+      bezel: size === 'sm' ? 9.5 : 11,
       thickness: size === 'sm' ? 14 : 16,
-      zoom: 1.15,
-      dispersion: 0.55,
+      zoom: 1.16,
+      dispersion: 0.65,
       strength: 1,
     }),
     [size],
   )
 
   useLiquidRefraction(lensGlassRef, lensShape, true)
+  useGlassPointerLight(barRef)
 
   const apiRef = useRef<{ syncIndex: (idx: number, animate: boolean) => void } | null>(
     null,
@@ -142,6 +144,7 @@ export function LiquidSegmented<T extends string = string>({
     let dropTimer = 0
     let clickTimer = 0
     let suppressClick = false
+    const flick = createFlickTracker(80)
 
     const setHighlighted = (idx: number) => {
       if (idx === highlighted) return
@@ -309,9 +312,19 @@ export function LiquidSegmented<T extends string = string>({
         invScaleX,
         releaseInteraction: beginGlassInteraction(),
       }
+      flick.reset()
+      flick.push(event.clientX, event.timeStamp || performance.now())
       suppressClick = false
 
       bar.dataset.lifted = ''
+      bar.style.setProperty(
+        '--lg-x',
+        `${(((event.clientX - r.left) / Math.max(1, r.width)) * 100).toFixed(1)}%`,
+      )
+      bar.style.setProperty(
+        '--lg-y',
+        `${(((event.clientY - r.top) / Math.max(1, r.height)) * 100).toFixed(1)}%`,
+      )
       liftSpring.tune(SPRINGS.lift)
       if (!prefersReducedMotion()) liftSpring.set(1)
 
@@ -351,6 +364,7 @@ export function LiquidSegmented<T extends string = string>({
 
     const onMove = (event: PointerEvent) => {
       if (!gesture || event.pointerId !== gesture.id) return
+      flick.push(event.clientX, event.timeStamp || performance.now())
       if (!gesture.moved && Math.abs(event.clientX - gesture.startX) > 4) {
         gesture.moved = true
         try {
@@ -375,6 +389,8 @@ export function LiquidSegmented<T extends string = string>({
     const finish = (event: PointerEvent, commit: boolean) => {
       if (!gesture || event.pointerId !== gesture.id) return
       const { moved, barLeft, invScaleX, releaseInteraction } = gesture
+      const flickVel = flick.velocity(event.timeStamp || performance.now())
+      flick.reset()
       gesture = null
       cancelAnimationFrame(moveFrame)
       moveFrame = 0
@@ -389,9 +405,21 @@ export function LiquidSegmented<T extends string = string>({
         }
       }
 
-      const destIdx = commit
+      let destIdx = commit
         ? indexAt(moved ? state.cx : (event.clientX - barLeft) * invScaleX)
         : current
+      // Apple-style flick gesture: quick horizontal flick advances to adjacent enabled segment
+      if (commit && moved && destIdx === current && Math.abs(flickVel) >= 0.14) {
+        const dir = flickVel > 0 ? 1 : -1
+        for (let step = 1; step < geos.length; step++) {
+          const cand = current + dir * step
+          if (cand < 0 || cand >= geos.length) break
+          if (!latestRef.current.options[cand]?.disabled) {
+            destIdx = cand
+            break
+          }
+        }
+      }
       const destGeo = geos[destIdx]
 
       if (moved || commit) {
@@ -580,6 +608,7 @@ export function LiquidSegmented<T extends string = string>({
       style={style}
     >
       <span className="zay-lg-seg__track" aria-hidden="true" />
+      <span className="zay-lg-specular-ring" aria-hidden="true" />
       <span ref={pillRef} className="zay-lg-seg__pill" aria-hidden="true" />
 
       <span ref={lensRef} className="zay-lg-seg__lens" aria-hidden="true">

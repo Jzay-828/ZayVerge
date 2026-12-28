@@ -19,6 +19,11 @@ export const BaseStyledTextField = styled((props: TextFieldProps) => {
   )
 })(({ theme }) => ({
   '& .MuiInputBase-root': {
-    background: theme.palette.mode === 'light' ? '#fff' : undefined,
+    background:
+      theme.palette.mode === 'light'
+        ? 'rgba(255, 255, 255, 0.72)'
+        : 'rgba(42, 42, 46, 0.56)',
+    backdropFilter: 'blur(12px) saturate(1.4)',
+    WebkitBackdropFilter: 'blur(12px) saturate(1.4)',
   },
 }))

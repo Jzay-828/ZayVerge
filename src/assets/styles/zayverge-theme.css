@@ -522,6 +522,9 @@ html[data-window-blurred] .layout.MuiPaper-root::after {
 .zay-lg-track[data-lifted] .zay-lg-glass.zay-lg-track__lens {
   z-index: 4;
 }
+.zay-lg-track[data-lifted] .zay-lg-track__lens > .zay-lg-specular-ring {
+  opacity: 0.78;
+}
 
 /* 2x-DPR 烘焙对角线菲涅尔虹彩镜面边（独立叶节点直写 opacity，避免 --lg-lift 继承级联 220 个节点） */
 .zay-lg-glass.zay-lg-track__lens::before {
@@ -762,7 +765,7 @@ html[data-window-blurred] .layout.MuiPaper-root::after {
   mask-image: linear-gradient(to bottom, transparent 0%, #000 26%, rgba(0, 0, 0, .45) 60%, transparent 100%);
 }
 
-/* 纯 SVG 原生法线液态玻璃胶囊（原始 CSS Sobel 滤镜：中央 0px 错位、四周弧边真实折射 + RGB 微棱镜色散） */
+/* 升级版 HYBRID 液态玻璃胶囊顶栏（G2 超椭圆 1/1.4 凸面折射 + 2x-DPR 菲涅尔边 + 指针追踪双叶镜面高光 + 双层浮空阴影） */
 .base-page > header {
   position: absolute !important;
   top: 8px !important;
@@ -777,9 +780,38 @@ html[data-window-blurred] .layout.MuiPaper-root::after {
   border-radius: 999px !important;
   overflow: hidden !important;
   background: var(--cv-lg-bg) !important;
-  box-shadow: var(--cv-lg-shadow) !important;
-  -webkit-backdrop-filter: var(--cv-lg-filter) saturate(1.06) !important;
-  backdrop-filter: var(--cv-lg-filter) saturate(1.06) !important;
+  box-shadow:
+    inset 0 0 0 0.75px rgba(255, 255, 255, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 4px 12px rgba(0, 0, 0, 0.14),
+    0 12px 32px -6px rgba(0, 0, 0, 0.22) !important;
+  -webkit-backdrop-filter: blur(10px) saturate(1.42) !important;
+  backdrop-filter: var(--lg-refraction, var(--cv-lg-filter)) blur(10px) saturate(1.42) brightness(1.02) !important;
+}
+:root[data-theme="light"] .base-page > header,
+:root[style*="--background-color: #ececec" i] .base-page > header {
+  background: rgba(255, 255, 255, 0.42) !important;
+  box-shadow:
+    inset 0 0 0 0.85px rgba(255, 255, 255, 0.78),
+    inset 0 1px 0 rgba(255, 255, 255, 0.94),
+    0 0 0 0.75px rgba(15, 23, 42, 0.06),
+    0 4px 12px rgba(15, 23, 42, 0.06),
+    0 12px 30px -8px rgba(15, 23, 42, 0.11) !important;
+}
+.base-page > header::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-image: var(--lg-rim, none);
+  background-size: 100% 100%;
+  opacity: 0.78;
+  pointer-events: none;
+  z-index: 0;
+}
+.base-page > header > *:not(.zay-lg-specular-ring) {
+  position: relative;
+  z-index: 1;
 }
 .base-page > header > .MuiTypography-root {
   font-family: var(--cv-font-display) !important;
@@ -1406,38 +1438,94 @@ html[data-window-blurred] .layout.MuiPaper-root::after {
    11. 控件：完全统一 zakisheriff/Liquid-Glass 材质与交互体系（GlassNav / GlassSegmented / GlassSwitch / GlassButton）
    ===================================================================== */
 
-/* —— 核心 .zay-lg-glass 材质基类（移植 zakisheriff/Liquid-Glass base.css） —— */
+/* —— HYBRID 指针追踪双叶镜面高光环（源自 liquidglass.onemorethink.dev `follow: 1` 镜面扫光，静止态 0% GPU 开销） —— */
+.zay-lg-specular-ring {
+  position: absolute !important;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1.15px;
+  pointer-events: none;
+  z-index: 3 !important;
+  opacity: 0;
+  transition: opacity 240ms cubic-bezier(.25, .1, .25, 1);
+  background: conic-gradient(
+    from var(--lg-angle, 135deg),
+    rgba(255, 255, 255, 0.92) 0deg,
+    rgba(255, 246, 232, 0.56) 26deg,
+    rgba(255, 255, 255, 0.06) 76deg,
+    rgba(216, 234, 255, 0.34) 168deg,
+    rgba(255, 255, 255, 0.44) 184deg,
+    rgba(255, 255, 255, 0.05) 232deg,
+    rgba(255, 244, 228, 0.48) 326deg,
+    rgba(255, 255, 255, 0.92) 360deg
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+.is-dark .zay-lg-specular-ring,
+.is-dark > .zay-lg-specular-ring {
+  background: conic-gradient(
+    from var(--lg-angle, 135deg),
+    rgba(255, 255, 255, 0.72) 0deg,
+    rgba(205, 228, 255, 0.40) 28deg,
+    rgba(255, 255, 255, 0.04) 80deg,
+    rgba(255, 238, 220, 0.24) 172deg,
+    rgba(255, 255, 255, 0.30) 186deg,
+    rgba(255, 255, 255, 0.03) 236deg,
+    rgba(210, 232, 255, 0.36) 326deg,
+    rgba(255, 255, 255, 0.72) 360deg
+  );
+}
+[data-hovered] > .zay-lg-specular-ring,
+[data-pressed] > .zay-lg-specular-ring,
+[data-lifted] > .zay-lg-specular-ring {
+  opacity: 0.92;
+  transition-duration: 90ms;
+}
+@media (prefers-reduced-motion: reduce), (prefers-reduced-transparency: reduce) {
+  .zay-lg-specular-ring { display: none !important; }
+}
+
+/* —— 核心 .zay-lg-glass 材质基类（升级 HYBRID 双层阴影 + 指针追踪高光 + 径向按压辉光） —— */
 .zay-lg-glass {
-  --lg-fill: rgb(255 255 255 / 0.66);
-  --lg-fill-pressed: rgb(255 255 255 / 0.92);
-  --lg-blur: 6px;
-  --lg-saturate: 1.75;
+  --lg-fill: rgb(255 255 255 / 0.68);
+  --lg-fill-pressed: rgb(255 255 255 / 0.94);
+  --lg-blur: 10px;
+  --lg-saturate: 1.65;
   --lg-brightness: 1.03;
-  --lg-edge: rgb(0 0 0 / 0.06);
-  --lg-shadow: 0 6px 22px rgb(0 0 0 / 0.08), 0 1px 3px rgb(0 0 0 / 0.06);
+  --lg-edge: rgb(15 23 42 / 0.08);
+  --lg-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.82),
+    0 2px 6px rgb(15 23 42 / 0.06),
+    0 8px 22px -4px rgb(15 23 42 / 0.10);
   --lg-rim-opacity: 0.95;
-  --lg-glow: rgb(255 255 255 / 0.55);
+  --lg-glow: rgb(255 255 255 / 0.68);
 
   position: relative;
   box-sizing: border-box;
   background-color: var(--lg-glass-fill, var(--lg-fill));
   -webkit-backdrop-filter: blur(var(--lg-glass-blur, var(--lg-blur))) saturate(var(--lg-saturate));
   backdrop-filter: var(--lg-refraction, ) blur(var(--lg-glass-blur, var(--lg-blur))) saturate(var(--lg-saturate)) brightness(var(--lg-brightness));
-  box-shadow: var(--lg-glass-shadow, var(--lg-shadow)), inset 0 0 0 0.5px var(--lg-edge) !important;
-  transition: background-color 220ms ease;
+  box-shadow: var(--lg-glass-shadow, var(--lg-shadow)), inset 0 0 0 0.6px var(--lg-edge) !important;
+  transition: background-color 200ms ease, box-shadow 220ms ease;
   -webkit-tap-highlight-color: transparent;
 }
 .is-dark .zay-lg-glass,
 .zay-lg-glass.is-dark {
-  --lg-fill: rgb(44 44 48 / 0.52);
-  --lg-fill-pressed: rgb(90 90 96 / 0.58);
-  --lg-blur: 8px;
+  --lg-fill: rgb(44 45 50 / 0.56);
+  --lg-fill-pressed: rgb(88 90 98 / 0.64);
+  --lg-blur: 12px;
   --lg-saturate: 1.55;
-  --lg-brightness: 0.98;
-  --lg-edge: rgb(255 255 255 / 0.09);
-  --lg-shadow: 0 6px 22px rgb(0 0 0 / 0.36), 0 1px 3px rgb(0 0 0 / 0.26);
-  --lg-rim-opacity: 0.62;
-  --lg-glow: rgb(255 255 255 / 0.16);
+  --lg-brightness: 1.0;
+  --lg-edge: rgb(255 255 255 / 0.11);
+  --lg-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.18),
+    0 2px 6px rgb(0 0 0 / 0.28),
+    0 10px 26px -4px rgb(0 0 0 / 0.42);
+  --lg-rim-opacity: 0.72;
+  --lg-glow: rgb(255 255 255 / 0.22);
 }
 .zay-lg-glass::before {
   content: "";
@@ -1457,19 +1545,23 @@ html[data-window-blurred] .layout.MuiPaper-root::after {
   border-radius: inherit;
   pointer-events: none;
   background: radial-gradient(
-    ellipse 85% 85% at var(--lg-x, 50%) var(--lg-y, 50%),
+    ellipse 90% 90% at var(--lg-x, 50%) var(--lg-y, 50%),
     var(--lg-glow),
-    transparent
+    transparent 74%
   );
   opacity: 0;
-  transition: opacity 340ms ease;
+  transition: opacity 320ms ease;
   z-index: 0;
+}
+.zay-lg-glass[data-hovered]::after {
+  opacity: 0.42;
+  transition-duration: 160ms;
 }
 .zay-lg-glass[data-pressed]::after {
   opacity: 1;
-  transition-duration: 70ms;
+  transition-duration: 60ms;
 }
-.zay-lg-glass > * {
+.zay-lg-glass > *:not(.zay-lg-specular-ring) {
   position: relative;
   z-index: 1;
 }
@@ -1513,7 +1605,18 @@ html[data-window-blurred] .layout.MuiPaper-root::after {
   margin: 0;
   opacity: 0;
   cursor: inherit;
-  z-index: 0;
+  z-index: 3;
+}
+/* 共享 WebGL2 (#version 300 es) 光学液态玻璃开关画布（静止零开销，首帧就绪后无缝接管 DOM 兜底层） */
+.zay-lg-switch__webgl {
+  position: absolute;
+  pointer-events: none;
+  z-index: 2;
+  display: block;
+}
+.zay-lg-switch[data-webgl-ready] :is(.zay-lg-switch__track, .zay-lg-switch__thumb) {
+  visibility: hidden !important;
+  pointer-events: none !important;
 }
 .zay-lg-switch__track,
 .zay-lg-switch__fill {
@@ -1621,11 +1724,19 @@ html[data-window-blurred] .layout.MuiPaper-root::after {
   box-shadow: 0 0 0 3px var(--cv-focus) !important;
 }
 @media (prefers-reduced-transparency: reduce), (prefers-reduced-motion: reduce) {
+  .zay-lg-switch__webgl { display: none !important; }
+  .zay-lg-switch[data-webgl-ready] :is(.zay-lg-switch__track, .zay-lg-switch__thumb) {
+    visibility: visible !important;
+  }
   .zay-lg-switch__lens-shadow,
   .zay-lg-switch__lens-glass { display: none !important; }
   .zay-lg-switch__solid { opacity: 1 !important; }
 }
 @media (forced-colors: active) {
+  .zay-lg-switch__webgl { display: none !important; }
+  .zay-lg-switch[data-webgl-ready] :is(.zay-lg-switch__track, .zay-lg-switch__thumb) {
+    visibility: visible !important;
+  }
   .zay-lg-switch__track { background: Canvas; border: 1px solid ButtonText; }
   .zay-lg-switch__fill { background: Highlight !important; }
   .zay-lg-switch__solid { background: ButtonText; opacity: 1; }
@@ -1637,11 +1748,80 @@ html[data-window-blurred] .layout.MuiPaper-root::after {
   }
 }
 
+/* —— LiquidCheckbox：源自 liquidglass.onemorethink.dev 共享 WebGL2 凸面超椭圆清透玻璃复选框 —— */
+.zay-lg-checkbox {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  margin: 6px 10px 6px 4px;
+  border-radius: 7px;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  overflow: visible !important;
+}
+.zay-lg-checkbox.is-disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.zay-lg-checkbox__input {
+  position: absolute;
+  inset: -4px;
+  width: calc(100% + 8px);
+  height: calc(100% + 8px);
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+  z-index: 3;
+}
+.zay-lg-checkbox__webgl {
+  position: absolute;
+  pointer-events: none;
+  z-index: 2;
+  display: block;
+}
+.zay-lg-checkbox__fallback {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--cv-fill-2);
+  color: transparent;
+  box-shadow: inset 0 0 0 1px var(--cv-hairline-2), inset 0 1px 0 var(--cv-highlight);
+  transition: background-color 180ms var(--cv-ease), color 160ms var(--cv-ease), transform 180ms var(--cv-spring);
+}
+.zay-lg-checkbox.is-checked .zay-lg-checkbox__fallback {
+  background: var(--cv-accent);
+  color: #ffffff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    0 2px 8px color-mix(in srgb, var(--cv-accent) 36%, transparent);
+}
+.zay-lg-checkbox[data-webgl-ready] .zay-lg-checkbox__fallback {
+  visibility: hidden !important;
+}
+.zay-lg-checkbox:has(.zay-lg-checkbox__input:focus-visible) {
+  box-shadow: 0 0 0 3px var(--cv-focus) !important;
+}
+@media (prefers-reduced-motion: reduce), (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .zay-lg-checkbox__webgl { display: none !important; }
+  .zay-lg-checkbox[data-webgl-ready] .zay-lg-checkbox__fallback {
+    visibility: visible !important;
+  }
+}
+
 /* —— Segmented Control：精准复刻 9und30/glassy-liquid #c-segmented（iOS 26 磨砂槽 + 实心胶囊滑块 + 抬升清透折射透镜） —— */
 .zay-lg-segmented {
   position: relative;
   display: inline-flex;
   align-items: stretch;
+  width: fit-content;
   height: 36px;
   padding: 2.5px;
   border-radius: 999px;
@@ -1670,19 +1850,52 @@ html[data-window-blurred] .layout.MuiPaper-root::after {
   z-index: 14;
 }
 
-/* 底层磨砂槽（非玻璃外框，完全对齐 9und30 GlassSegmentedElement .track） */
+/* 底层磨砂槽（升级校准 FROSTED/HYBRID 材质 + 双层细边） */
 .zay-lg-seg__track {
   position: absolute;
   inset: 0;
   z-index: 0;
   border-radius: inherit;
   pointer-events: none;
-  background: rgba(224, 224, 228, 0.62);
-  -webkit-backdrop-filter: blur(12px) saturate(1.6);
-  backdrop-filter: blur(12px) saturate(1.6);
+  background: rgba(224, 226, 232, 0.64);
+  -webkit-backdrop-filter: blur(14px) saturate(1.55);
+  backdrop-filter: blur(14px) saturate(1.55);
+  box-shadow:
+    inset 0 0 0 0.75px rgba(15, 23, 42, 0.06),
+    inset 0 1px 2px rgba(15, 23, 42, 0.06),
+    0 1px 0 rgba(255, 255, 255, 0.72) !important;
 }
 .zay-lg-segmented.is-dark .zay-lg-seg__track {
-  background: rgba(57, 57, 61, 0.74);
+  background: rgba(54, 55, 60, 0.74);
+  box-shadow:
+    inset 0 0 0 0.75px rgba(255, 255, 255, 0.09),
+    inset 0 1px 2px rgba(0, 0, 0, 0.28) !important;
+}
+.zay-lg-segmented::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 0;
+  background: radial-gradient(
+    ellipse 55% 110% at var(--lg-x, 50%) var(--lg-y, 50%),
+    rgba(255, 255, 255, 0.42),
+    transparent 70%
+  );
+  opacity: 0;
+  transition: opacity 280ms ease;
+}
+.zay-lg-segmented.is-dark::after {
+  background: radial-gradient(
+    ellipse 55% 110% at var(--lg-x, 50%) var(--lg-y, 50%),
+    rgba(255, 255, 255, 0.14),
+    transparent 70%
+  );
+}
+.zay-lg-segmented[data-lifted]::after {
+  opacity: 1;
+  transition-duration: 70ms;
 }
 
 /* 静止态实心胶囊滑块（浅色纯白微投影 / 深色 #636366 立体滑块，完全对齐 9und30 .pill） */
@@ -1730,24 +1943,25 @@ html[data-window-blurred] .layout.MuiPaper-root::after {
 }
 .zay-lg-segmented:not(.is-dark) .zay-lg-seg__lens-shadow {
   box-shadow:
-    0 4px 12px rgba(29, 42, 64, 0.13),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.76) !important;
+    0 3px 8px rgba(15, 23, 42, 0.10),
+    0 10px 26px -4px rgba(15, 23, 42, 0.15),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.86) !important;
 }
 .zay-lg-segmented.is-dark .zay-lg-seg__lens-shadow {
   box-shadow:
-    0 10px 26px rgba(0, 0, 0, 0.42),
-    0 2px 6px rgba(0, 0, 0, 0.26),
-    inset 0 0 0 0.75px rgba(255, 255, 255, 0.26) !important;
+    0 3px 8px rgba(0, 0, 0, 0.30),
+    0 12px 30px -4px rgba(0, 0, 0, 0.48),
+    inset 0 0 0 0.85px rgba(255, 255, 255, 0.30) !important;
 }
 .zay-lg-seg__lens-glass {
-  background-color: rgba(255, 255, 255, 0.74);
-  -webkit-backdrop-filter: saturate(1.12) brightness(1.03);
-  backdrop-filter: var(--lg-refraction, ) saturate(1.12) brightness(1.03);
+  background-color: rgba(255, 255, 255, 0.62);
+  -webkit-backdrop-filter: saturate(1.24) brightness(1.04);
+  backdrop-filter: var(--lg-refraction, ) saturate(1.24) brightness(1.04);
 }
 .zay-lg-segmented.is-dark .zay-lg-seg__lens-glass {
-  background-color: rgba(255, 255, 255, 0.10);
-  -webkit-backdrop-filter: saturate(1.22) brightness(1.08);
-  backdrop-filter: var(--lg-refraction, ) saturate(1.22) brightness(1.08);
+  background-color: rgba(255, 255, 255, 0.11);
+  -webkit-backdrop-filter: saturate(1.28) brightness(1.09);
+  backdrop-filter: var(--lg-refraction, ) saturate(1.28) brightness(1.09);
 }
 .zay-lg-seg__lens-glass::before {
   content: "";
@@ -1756,11 +1970,11 @@ html[data-window-blurred] .layout.MuiPaper-root::after {
   border-radius: inherit;
   background-image: var(--lg-rim, none);
   background-size: 100% 100%;
-  opacity: 0.34;
+  opacity: 0.56;
   pointer-events: none;
 }
 .zay-lg-segmented.is-dark .zay-lg-seg__lens-glass::before {
-  opacity: 0.72;
+  opacity: 0.82;
 }
 
 /* 选项文字与图标始终位于透镜之上（z-index: 2），永不裁切失真，透镜滑过时平滑 1.12x 放大 */
@@ -2061,13 +2275,17 @@ html[data-window-blurred] .layout.MuiPaper-root::after {
 
 .MuiDialog-container > .MuiPaper-root.MuiDialog-paper {
   background: var(--cv-glass) !important;
-  background-image: none !important;
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, .14), transparent 36%) !important;
   color: var(--cv-label) !important;
-  -webkit-backdrop-filter: blur(48px) saturate(180%);
-  backdrop-filter: blur(48px) saturate(180%);
+  -webkit-backdrop-filter: blur(48px) saturate(185%);
+  backdrop-filter: blur(48px) saturate(185%);
   border: none !important;
   border-radius: var(--cv-r-xl) !important;
-  box-shadow: inset 0 0 0 1px var(--cv-hairline-2), inset 0 1px 0 var(--cv-highlight), var(--cv-shadow-pop) !important;
+  box-shadow:
+    inset 0 0 0 1px var(--cv-hairline-2),
+    inset 0 1px 0 var(--cv-highlight),
+    0 4px 14px rgba(0, 0, 0, .12),
+    var(--cv-shadow-pop) !important;
   animation: cv-sheet .36s var(--cv-spring) both;
 }
 .MuiDialogTitle-root {
@@ -2100,17 +2318,18 @@ html[data-window-blurred] .layout.MuiPaper-root::after {
 }
 :is(.MuiMenu-root .MuiMenu-paper, .MuiAutocomplete-popper .MuiPaper-root, .zay-glass-menu-paper) {
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, .10), transparent 60%),
+    linear-gradient(180deg, rgba(255, 255, 255, .14), transparent 52%),
     var(--cv-glass) !important;
   color: var(--cv-label) !important;
-  -webkit-backdrop-filter: blur(24px) saturate(155%);
-  backdrop-filter: blur(24px) saturate(155%);
+  -webkit-backdrop-filter: blur(28px) saturate(168%);
+  backdrop-filter: blur(28px) saturate(168%);
   border: 0 !important;
   border-radius: var(--cv-r-lg);
   box-shadow:
     inset 0 0 0 1px var(--cv-window-rim),
     inset 0 1px 0 var(--cv-highlight),
-    0 12px 30px -10px rgba(0, 0, 0, .32) !important;
+    0 4px 10px -2px rgba(0, 0, 0, .14),
+    0 16px 38px -10px rgba(0, 0, 0, .32) !important;
 }
 :is(.MuiAutocomplete-popper .MuiPaper-root, .zay-glass-menu-paper) {
   transform-origin: top center;

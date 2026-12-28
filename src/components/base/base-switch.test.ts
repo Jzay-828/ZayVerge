@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { clampSwitchDragPos } from './base-switch'
+import { clampSwitchDragPos } from '@/components/layout/liquid-glass/spring'
 
 describe('Switch drag position clamping', () => {
   const travel = 22

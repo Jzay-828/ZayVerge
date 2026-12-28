@@ -97,19 +97,18 @@ export function beginGlassInteraction(): () => void {
 }
 
 // Cached prefers-reduced-motion query so hot loops never re-parse media queries
-let reducedMotionQuery: MediaQueryList | null = null
 let reducedMotionValue = false
 
 if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-  reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
-  reducedMotionValue = reducedMotionQuery.matches
+  const query = window.matchMedia('(prefers-reduced-motion: reduce)')
+  reducedMotionValue = query.matches
   const onChange = (e: MediaQueryListEvent) => {
     reducedMotionValue = e.matches
   }
-  if (typeof reducedMotionQuery.addEventListener === 'function') {
-    reducedMotionQuery.addEventListener('change', onChange)
+  if (typeof query.addEventListener === 'function') {
+    query.addEventListener('change', onChange)
   } else {
-    reducedMotionQuery.addListener(onChange)
+    query.addListener(onChange)
   }
 }
 
@@ -268,7 +267,7 @@ export function springFrom(response: number, dampingFraction: number): SpringCon
   return { stiffness: w * w, damping: 2 * dampingFraction * w }
 }
 
-/** Feel presets tuned against iOS 26/27 Liquid Glass screen recordings. */
+/** Feel presets tuned against iOS 26/27 Liquid Glass & liquidglass.onemorethink.dev v4.0. */
 export const SPRINGS = {
   press: springFrom(0.22, 0.86),
   release: springFrom(0.42, 0.5),
@@ -278,7 +277,51 @@ export const SPRINGS = {
   settle: springFrom(0.45, 0.46),
   jelly: springFrom(0.3, 0.3),
   wobble: springFrom(0.3, 0.24),
+  /** Gel hover swell (omega ≈ 17, zeta ≈ 0.42 / omega ≈ 12, zeta ≈ 0.34). */
+  hoverX: { stiffness: 17 * 17, damping: 2 * 0.42 * 17 },
+  hoverY: { stiffness: 12 * 12, damping: 2 * 0.34 * 12 },
+  /** Crisp switch/control morphing press (omega = 16, zeta = 0.6). */
+  controlPress: { stiffness: 16 * 16, damping: 2 * 0.6 * 16 },
 } as const
+
+/**
+ * Sliding-window pointer velocity tracker for Apple-style flick gestures
+ * (matches liquidglass.onemorethink.dev `FLICK: { speed: 0.11 px/ms, window: 80ms }`).
+ */
+export interface FlickTracker {
+  push(coord: number, timeMs?: number): void
+  /** Signed velocity in px/ms over the recent window (0 if insufficient samples). */
+  velocity(nowMs?: number): number
+  reset(): void
+}
+
+export function createFlickTracker(windowMs = 80): FlickTracker {
+  const samples: Array<{ x: number; t: number }> = []
+  const prune = (now: number) => {
+    const cutoff = now - windowMs
+    while (samples.length > 2 && samples[0].t < cutoff) {
+      samples.shift()
+    }
+  }
+  return {
+    push(coord: number, timeMs = performance.now()) {
+      samples.push({ x: coord, t: timeMs })
+      prune(timeMs)
+    },
+    velocity(nowMs = performance.now()) {
+      prune(nowMs)
+      if (samples.length < 2) return 0
+      const first = samples[0]
+      const last = samples[samples.length - 1]
+      const dt = last.t - first.t
+      if (dt < 4) return 0
+      return (last.x - first.x) / dt
+    },
+    reset() {
+      samples.length = 0
+    },
+  }
+}
 
 export function createJelly(
   onUpdate: (stretch: number) => void,
@@ -304,6 +347,22 @@ export function rubberband(offset: number, dimension: number, constant = 0.55): 
   const sign = Math.sign(offset)
   const x = Math.abs(offset)
   return sign * (1 - 1 / ((x * constant) / dimension + 1)) * dimension
+}
+
+/**
+ * Bounded iOS-style rubberband clamping for switch thumb drag position.
+ * Tracks 1:1 inside [0, 1] and asymptotically resists beyond either end by strictly
+ * less than `maxOvershootPos` so the thumb can never leave the switch track no matter
+ * how far the pointer moves across the screen.
+ */
+export function clampSwitchDragPos(
+  raw: number,
+  maxOvershootPos: number,
+): number {
+  const limit = Math.max(0, maxOvershootPos)
+  if (raw < 0) return rubberband(raw, limit, 0.45)
+  if (raw > 1) return 1 + rubberband(raw - 1, limit, 0.45)
+  return raw
 }
 
 export const clamp = (value: number, min: number, max: number) =>

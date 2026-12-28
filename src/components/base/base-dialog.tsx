@@ -1,5 +1,4 @@
 import {
-  Button,
   Dialog,
   DialogActions,
   DialogContent,
@@ -8,6 +7,8 @@ import {
   type Theme,
 } from '@mui/material'
 import { ReactNode } from 'react'
+
+import { LiquidGlassButton } from './liquid-glass-button'
 
 interface Props {
   title: ReactNode
@@ -60,14 +61,19 @@ export const BaseDialog: React.FC<Props> = ({
       {!disableFooter && (
         <DialogActions>
           {!disableCancel && (
-            <Button variant="outlined" onClick={onCancel}>
+            <LiquidGlassButton variant="glass" size="sm" onClick={onCancel}>
               {cancelBtn}
-            </Button>
+            </LiquidGlassButton>
           )}
           {!disableOk && (
-            <Button loading={loading} variant="contained" onClick={onOk}>
+            <LiquidGlassButton
+              loading={loading}
+              variant="prominent"
+              size="sm"
+              onClick={onOk}
+            >
               {okBtn}
-            </Button>
+            </LiquidGlassButton>
           )}
         </DialogActions>
       )}

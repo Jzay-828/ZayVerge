@@ -111,7 +111,10 @@ export function GlassMenuTransition({
 
     const anim = paper.animate([from, to], {
       duration,
-      easing: opening ? 'cubic-bezier(.2,.8,.2,1)' : 'ease-in-out',
+      // Elastic liquid-glass spring unfold (subtle overshoot & damp, inspired by liquidglass.onemorethink.dev GlassMenu)
+      easing: opening
+        ? 'linear(0, 0.24 8%, 0.62 20%, 0.91 34%, 1.028 49%, 1.022 62%, 1.005 76%, 0.999 88%, 1)'
+        : 'cubic-bezier(0.32, 0.0, 0.67, 0.22)',
     })
     panelAnimationRef.current = anim
 
