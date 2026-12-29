@@ -13,8 +13,12 @@ import {
   paintAfterSprings,
   prefersReducedMotion,
   rubberband,
+  springFrom,
   SPRINGS,
 } from '@/components/layout/liquid-glass/spring'
+
+// Critically damped settle so the segmented lens never bounces back above 0 after landing
+const SEG_LIFT_SETTLE = springFrom(0.28, 0.96)
 
 export interface LiquidSegmentedOption<T extends string = string> {
   value: T
@@ -457,7 +461,7 @@ export function LiquidSegmented<T extends string = string>({
       clearTimeout(dropTimer)
       const drop = () => {
         if (!gesture) {
-          liftSpring.tune(SPRINGS.settle)
+          liftSpring.tune(SEG_LIFT_SETTLE)
           liftSpring.set(0)
         }
       }
@@ -484,7 +488,7 @@ export function LiquidSegmented<T extends string = string>({
         xSpring.set(geos[current].centerX)
         wSpring.set(geos[current].width)
       }
-      liftSpring.tune(SPRINGS.settle)
+      liftSpring.tune(SEG_LIFT_SETTLE)
       liftSpring.set(0)
     }
 

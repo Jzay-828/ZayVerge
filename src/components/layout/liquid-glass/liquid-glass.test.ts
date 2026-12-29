@@ -6,7 +6,10 @@ import {
   subscribeGlassEffect,
 } from './glass-mode'
 import { convexLensHeight, squircleInsideDistance } from './refraction'
-import { createFlickTracker } from './spring'
+import {
+  createFlickTracker,
+  springFrom,
+} from './spring'
 import { CONTROL_TOKENS, morphSwitchOptics } from './webgl-controls'
 
 describe('Liquid Glass v4.0 optical math & physics', () => {
@@ -96,5 +99,24 @@ describe('Liquid Glass v4.0 optical math & physics', () => {
     expect(getGlassEffectEnabled()).toBe(true)
     expect(calls).toBe(2)
     unsub()
+  })
+
+  it('settles critically damped lift spring 1 -> 0 monotonically without post-settle bounce flicker', () => {
+    const settle = springFrom(0.26, 0.98)
+    let x = 1
+    let v = 0
+    const dt = 1 / 60
+    let crossedZero = false
+    for (let frame = 0; frame < 120; frame++) {
+      const a = -settle.stiffness * x - settle.damping * v
+      v += a * dt
+      x += v * dt
+      if (x <= 0.005) crossedZero = true
+      if (crossedZero) {
+        // Must NEVER bounce back above the visibility threshold after reaching rest!
+        expect(x).toBeLessThanOrEqual(0.005)
+      }
+    }
+    expect(Math.abs(x)).toBeLessThan(0.001)
   })
 })

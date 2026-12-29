@@ -522,8 +522,11 @@ html[data-window-blurred] .layout.MuiPaper-root::after {
 .zay-lg-track[data-lifted] .zay-lg-glass.zay-lg-track__lens {
   z-index: 4;
 }
-.zay-lg-track[data-lifted] .zay-lg-track__lens > .zay-lg-specular-ring {
-  opacity: 0.78;
+/* 侧栏透镜的镜面高光环由 JS 弹簧逐帧直写 opacity，禁止 240ms CSS 异步过渡导致快切闪烁 */
+.zay-lg-track__lens > .zay-lg-specular-ring {
+  opacity: 0;
+  transition: none !important;
+  will-change: opacity;
 }
 
 /* 2x-DPR 烘焙对角线菲涅尔虹彩镜面边（独立叶节点直写 opacity，避免 --lg-lift 继承级联 220 个节点） */
@@ -620,16 +623,17 @@ html[data-window-blurred] .layout.MuiPaper-root::after {
   transition: color .2s var(--cv-ease);
 }
 
-/* 常规静止态：当前选中项呈 Apple Blue（对照图 1），底板由 .zay-lg-track__select 负责 */
+/* 常规与落位态：当前选中项保持 Apple Blue（零 蓝→灰→蓝 闪烁）；
+   仅当透镜正在拖拽或已离开旧选中项（[data-switching] / [data-dragging]）时，旧选中项恢复中性灰黑（避免双蓝重影） */
 .zay-lg-track:not(.is-reorder) .the-menu .MuiListItemButton-root.Mui-selected,
 .zay-lg-track:not(.is-reorder) .the-menu .MuiListItemButton-root.Mui-selected:hover {
   background: transparent !important;
 }
-.zay-lg-track:not([data-lifted]):not([data-lg-copy]) .the-menu .MuiListItemButton-root.Mui-selected .MuiListItemIcon-root,
-.zay-lg-track:not([data-lifted]):not([data-lg-copy]) .the-menu .MuiListItemButton-root.Mui-selected .MuiListItemIcon-root svg {
+.zay-lg-track:not([data-switching]):not([data-dragging]):not([data-lg-copy]) .the-menu .MuiListItemButton-root.Mui-selected .MuiListItemIcon-root,
+.zay-lg-track:not([data-switching]):not([data-dragging]):not([data-lg-copy]) .the-menu .MuiListItemButton-root.Mui-selected .MuiListItemIcon-root svg {
   color: var(--cv-accent) !important;
 }
-.zay-lg-track:not([data-lifted]):not([data-lg-copy]) .the-menu .MuiListItemButton-root.Mui-selected .MuiListItemText-primary {
+.zay-lg-track:not([data-switching]):not([data-dragging]):not([data-lg-copy]) .the-menu .MuiListItemButton-root.Mui-selected .MuiListItemText-primary {
   color: var(--cv-accent) !important;
   font-weight: 600 !important;
 }

@@ -199,6 +199,14 @@ export function mirrorBackdrop(
   let visible = true
   let dirty = true
   let analyticalMode = false
+  let lastAnalytical: {
+    sw: number
+    sh: number
+    px: number
+    py: number
+    kx: number
+    ky: number
+  } | null = null
   let placed = ''
   let lastSw = -1
   let lastSh = -1
@@ -305,16 +313,18 @@ export function mirrorBackdrop(
   const tick = () => {
     frame = 0
     if (stopped) return
+    if (analyticalMode) {
+      if (shown && dirty) sync()
+      return
+    }
     const on = visible && !document.hidden && active()
     setVisibility(on)
     if (!on) return
     ensurePadding()
     applyZoom()
     sync()
-    if (!analyticalMode) {
-      alignFromDom()
-      frame = requestAnimationFrame(tick)
-    }
+    alignFromDom()
+    frame = requestAnimationFrame(tick)
   }
 
   const wake = () => {
@@ -334,11 +344,22 @@ export function mirrorBackdrop(
     lastSw = -1
     lastSh = -1
     dirty = true
-    if (visible && !document.hidden && active()) {
+    if (visible && !document.hidden && (analyticalMode ? shown : active())) {
       ensurePadding()
       applyZoom()
       sync()
-      if (!analyticalMode) alignFromDom()
+      if (analyticalMode && lastAnalytical) {
+        applyTransform(
+          lastAnalytical.sw,
+          lastAnalytical.sh,
+          lastAnalytical.px,
+          lastAnalytical.py,
+          lastAnalytical.kx,
+          lastAnalytical.ky,
+        )
+      } else if (!analyticalMode) {
+        alignFromDom()
+      }
     }
   }
 
@@ -422,6 +443,7 @@ export function mirrorBackdrop(
     syncTransform(sw, sh, px, py, kx, ky) {
       if (stopped) return
       analyticalMode = true
+      lastAnalytical = { sw, sh, px, py, kx, ky }
       ensurePadding()
       applyZoom()
       if (dirty) sync()
@@ -429,6 +451,7 @@ export function mirrorBackdrop(
     },
     setActive(on) {
       if (stopped) return
+      analyticalMode = true
       const show = on && visible && !document.hidden
       setVisibility(show)
       if (show) {

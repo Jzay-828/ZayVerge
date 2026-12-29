@@ -20,6 +20,7 @@ import {
   createSpring,
   paintAfterSprings,
   rubberband,
+  springFrom,
   SPRINGS,
 } from './liquid-glass/spring'
 
@@ -27,6 +28,14 @@ type NavItem = (typeof navItems)[number]
 
 const SENSORS = [PointerSensor, KeyboardSensor]
 const WOBBLE_REACH = 0.17
+// Critically damped settle for elevation/opacity so lift descends 1 -> 0 strictly
+// monotonically without negative undershoot or post-settle positive bounce flicker.
+const LIFT_SETTLE = springFrom(0.26, 0.98)
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp((x - edge0) / Math.max(1e-4, edge1 - edge0), 0, 1)
+  return t * t * (3 - 2 * t)
+}
 
 interface LiquidSidebarNavProps {
   menuOrder: string[]
@@ -85,7 +94,9 @@ export const LiquidSidebarNav = ({
   const selectRef = useRef<HTMLSpanElement>(null)
   const lensRef = useRef<HTMLSpanElement>(null)
   const rimRef = useRef<HTMLSpanElement>(null)
+  const specRingRef = useRef<HTMLSpanElement>(null)
   const mirrorControllerRef = useRef<MirrorController | null>(null)
+  const pendingNavRef = useRef<{ path: string; expiresAt: number } | null>(null)
 
   const orderedItems = useMemo(() => {
     const result: NavItem[] = []
@@ -155,6 +166,7 @@ export const LiquidSidebarNav = ({
     const select = selectRef.current
     const lens = lensRef.current
     const rim = rimRef.current
+    const specRing = specRingRef.current
     if (!bar || !list || !select || !lens || !rim || menuUnlocked) {
       apiRef.current = null
       return
@@ -240,18 +252,27 @@ export const LiquidSidebarNav = ({
       const collapsed = latestRef.current.isCollapsed
       const overhangY = collapsed ? 18 : 20
       const overhangX = collapsed ? 16 : 22
-      H = Math.round(slotH + overhangY)
-      W = Math.round(slotW + overhangX)
+      const newH = Math.round(slotH + overhangY)
+      const newW = Math.round(slotW + overhangX)
+      const lensLeft = `${baseCenterX - newW / 2}px`
+      const lensTop = `${baseCenterY - newH / 2}px`
+      const selW = `${slotW}px`
+      const selH = `${slotH}px`
+      const selLeft = `${baseLeft}px`
+      const selTop = `${baseTop}px`
 
-      lens.style.width = `${W}px`
-      lens.style.height = `${H}px`
-      lens.style.left = `${baseCenterX - W / 2}px`
-      lens.style.top = `${baseCenterY - H / 2}px`
+      H = newH
+      W = newW
 
-      select.style.width = `${slotW}px`
-      select.style.height = `${slotH}px`
-      select.style.left = `${baseLeft}px`
-      select.style.top = `${baseTop}px`
+      if (lens.style.width !== `${W}px`) lens.style.width = `${W}px`
+      if (lens.style.height !== `${H}px`) lens.style.height = `${H}px`
+      if (lens.style.left !== lensLeft) lens.style.left = lensLeft
+      if (lens.style.top !== lensTop) lens.style.top = lensTop
+
+      if (select.style.width !== selW) select.style.width = selW
+      if (select.style.height !== selH) select.style.height = selH
+      if (select.style.left !== selLeft) select.style.left = selLeft
+      if (select.style.top !== selTop) select.style.top = selTop
 
       glyphs = buttons.flatMap((btn) =>
         Array.from(
@@ -291,6 +312,9 @@ export const LiquidSidebarNav = ({
       return best
     }
 
+    let wasLiftedAttr = false
+    let wasSwitchingAttr = false
+
     const paint = () => {
       if (!W || !H || !items.length) return
       const y = state.y
@@ -298,25 +322,48 @@ export const LiquidSidebarNav = ({
       const squash = glassEnabled ? state.squash : 0
       const clampedLift = clamp(lift, 0, 1)
 
+      // Unified smoothstep crossfade curve: lens + select = 1.0 and real-text mask
+      // matches mirror opacity in exact lockstep, reaching 0.000 cleanly before data-lifted turns off.
+      const rawVis = glassEnabled ? smoothstep(0.005, 0.34, clampedLift) : 0
+      const showLens = glassEnabled && rawVis >= 0.002
+      const vis = showLens ? rawVis : 0
+
       const ky = ((slotH + (H - slotH) * lift) / H) * (1 + squash)
       const kx = ((slotW + (W - slotW) * lift) / W) * (1 - squash * 0.6)
 
       lens.style.transform = `translate3d(0px, ${y.toFixed(2)}px, 0px) scale(${kx.toFixed(4)}, ${ky.toFixed(4)})`
       select.style.transform = `translate3d(0px, ${y.toFixed(2)}px, 0px)`
-      select.style.opacity = clamp(1 - clampedLift * 2.2, 0, 1).toFixed(3)
-      lens.style.opacity = String(clamp(lift * 4, 0, 1))
-      rim.style.opacity = (clampedLift * 0.6).toFixed(3)
+      select.style.opacity = (1 - vis).toFixed(3)
+      lens.style.opacity = vis.toFixed(3)
+      rim.style.opacity = (vis * 0.6).toFixed(3)
+      if (specRing) {
+        specRing.style.opacity = (vis * 0.78).toFixed(3)
+      }
 
-      const isLifted = glassEnabled && (Boolean(gesture) || lift >= 0.02)
+      if (showLens !== wasLiftedAttr) {
+        wasLiftedAttr = showLens
+        bar.toggleAttribute('data-lifted', showLens)
+      }
+
+      const activeIdx = latestRef.current.activeIndex
+      const switching =
+        showLens &&
+        (dragging ||
+          Math.abs(y - offsetForIndex(activeIdx)) > slotH * 0.35)
+      if (switching !== wasSwitchingAttr) {
+        wasSwitchingAttr = switching
+        bar.toggleAttribute('data-switching', switching)
+      }
+
       const mirror = mirrorControllerRef.current
       if (mirror) {
-        mirror.setActive(isLifted)
-        if (isLifted && kx > 0.01 && ky > 0.01) {
+        if (showLens && kx > 0.01 && ky > 0.01) {
           const pad = mirror.getPadding()
           const px = W / 2 - baseCenterX / kx + pad
           const py = H / 2 - (baseCenterY + y) / ky + pad
           mirror.syncTransform(barW, barH, px, py, 1 / kx, 1 / ky)
         }
+        mirror.setActive(showLens)
       }
 
       const liveHy = (H * ky) / 2
@@ -324,8 +371,7 @@ export const LiquidSidebarNav = ({
       const runX = Math.max(0, ((W - H) * kx) / 2)
       const lensCx = baseCenterX
       const lensCy = baseCenterY + y
-      const fade = clamp(lift * 3, 0, 1)
-      const solid = `rgb(0 0 0 / ${fade.toFixed(3)})`
+      const solid = `rgb(0 0 0 / ${vis.toFixed(3)})`
 
       const liveHalfWidth = liveHx + runX
       for (let i = 0; i < glyphs.length; i++) {
@@ -333,7 +379,7 @@ export const LiquidSidebarNav = ({
         const ccx = lensCx - glyph.x
         const ccy = lensCy - glyph.y
         if (
-          !isLifted ||
+          !showLens ||
           ccx + liveHalfWidth < -1 ||
           ccx - liveHalfWidth > glyph.width + 1 ||
           ccy + liveHy < -1 ||
@@ -354,10 +400,6 @@ export const LiquidSidebarNav = ({
             `linear-gradient(${solid}, ${solid}) ${(ccx - runX).toFixed(2)}px ${(ccy - liveHy).toFixed(2)}px / ${(runX * 2).toFixed(2)}px ${(liveHy * 2).toFixed(2)}px no-repeat`,
           ].join(', '),
         )
-      }
-
-      if (!isLifted) {
-        delete bar.dataset.lifted
       }
     }
 
@@ -431,7 +473,6 @@ export const LiquidSidebarNav = ({
       suppressClick = false
 
       if (glassEnabled) {
-        bar.dataset.lifted = ''
         liftSpring.tune(SPRINGS.lift)
         liftSpring.set(1)
       }
@@ -448,6 +489,7 @@ export const LiquidSidebarNav = ({
 
       if (!dragging) {
         dragging = true
+        if (glassEnabled) bar.dataset.dragging = ''
         jelly.tune(SPRINGS.wobble)
       }
       ySpring.tune(SPRINGS.drag)
@@ -485,6 +527,7 @@ export const LiquidSidebarNav = ({
       const g = gesture
       gesture = null
       dragging = false
+      delete bar.dataset.dragging
       cancelAnimationFrame(moveFrame)
       moveFrame = 0
       latestMoveEvent = null
@@ -506,11 +549,14 @@ export const LiquidSidebarNav = ({
         event.clientX >= g.boxLeft - 48 && event.clientX <= g.boxRight + 48
 
       const drop = () => {
-        liftSpring.tune(SPRINGS.settle)
-        liftSpring.set(0)
+        if (!gesture) {
+          liftSpring.tune(LIFT_SETTLE)
+          liftSpring.set(0)
+        }
       }
       const hold =
-        commit && !g.moved ? Math.max(0, 200 - (performance.now() - g.startedAt)) : 0
+        commit && !g.moved ? Math.max(0, 180 - (performance.now() - g.startedAt)) : 0
+      clearTimeout(dropTimer)
       if (hold > 0) dropTimer = window.setTimeout(drop, hold)
       else drop()
 
@@ -520,7 +566,15 @@ export const LiquidSidebarNav = ({
         current = destIdx
         ySpring.set(offsetForIndex(destIdx))
         const destItem = latestRef.current.orderedItems[destIdx]
-        if (destItem && destItem.path !== latestRef.current.pathname) {
+        const activePath =
+          pendingNavRef.current && performance.now() < pendingNavRef.current.expiresAt
+            ? pendingNavRef.current.path
+            : latestRef.current.pathname
+        if (destItem && destItem.path !== activePath) {
+          pendingNavRef.current = {
+            path: destItem.path,
+            expiresAt: performance.now() + 450,
+          }
           latestRef.current.navigate(destItem.path)
         }
         clearTimeout(clickTimer)
@@ -540,13 +594,14 @@ export const LiquidSidebarNav = ({
       moveFrame = 0
       latestMoveEvent = null
       if (!gesture) {
-        liftSpring.tune(SPRINGS.settle)
+        liftSpring.tune(LIFT_SETTLE)
         liftSpring.set(0)
         return
       }
       const { id, releaseInteraction } = gesture
       gesture = null
       dragging = false
+      delete bar.dataset.dragging
       releaseInteraction()
       if (bar.hasPointerCapture?.(id)) {
         try {
@@ -555,7 +610,7 @@ export const LiquidSidebarNav = ({
           // Ignore
         }
       }
-      liftSpring.tune(SPRINGS.settle)
+      liftSpring.tune(LIFT_SETTLE)
       liftSpring.set(0)
       ySpring.tune(SPRINGS.snap)
       ySpring.set(offsetForIndex(current))
@@ -602,7 +657,6 @@ export const LiquidSidebarNav = ({
           return
         }
         clearTimeout(dropTimer)
-        bar.dataset.lifted = ''
         liftSpring.tune(SPRINGS.lift)
         liftSpring.set(1)
         ySpring.tune(SPRINGS.snap)
@@ -610,10 +664,10 @@ export const LiquidSidebarNav = ({
         paint()
         dropTimer = window.setTimeout(() => {
           if (!gesture) {
-            liftSpring.tune(SPRINGS.settle)
+            liftSpring.tune(LIFT_SETTLE)
             liftSpring.set(0)
           }
-        }, 220)
+        }, 200)
       },
     }
 
@@ -637,17 +691,31 @@ export const LiquidSidebarNav = ({
       window.removeEventListener('blur', onBlur)
       bar.removeEventListener('click', onClickCapture, true)
       delete bar.dataset.lifted
+      delete bar.dataset.dragging
+      delete bar.dataset.switching
       masked.forEach((host) => host.style.removeProperty('--lg-content-hide'))
     }
   }, [menuOrder, isCollapsed, menuUnlocked, glassEnabled])
 
   const prevIdxRef = useRef(activeIndex)
   useEffect(() => {
+    const pending = pendingNavRef.current
+    if (pending) {
+      if (location.pathname === pending.path) {
+        pendingNavRef.current = null
+        prevIdxRef.current = activeIndex
+        return
+      }
+      if (performance.now() < pending.expiresAt) {
+        return
+      }
+      pendingNavRef.current = null
+    }
     if (prevIdxRef.current !== activeIndex) {
       prevIdxRef.current = activeIndex
       apiRef.current?.syncIndex(activeIndex, true)
     }
-  }, [activeIndex])
+  }, [activeIndex, location.pathname])
 
   const navMenuItems = orderedItems.map((item, index) => {
     if (!menuUnlocked) {
@@ -698,7 +766,11 @@ export const LiquidSidebarNav = ({
           aria-hidden="true"
         >
           <span ref={rimRef} className="zay-lg-track__rim" aria-hidden="true" />
-          <span className="zay-lg-specular-ring" aria-hidden="true" />
+          <span
+            ref={specRingRef}
+            className="zay-lg-specular-ring"
+            aria-hidden="true"
+          />
         </span>
       )}
     </div>
