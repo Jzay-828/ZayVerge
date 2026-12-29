@@ -488,6 +488,7 @@ export interface TranslationResources {
             reorderFailed: string
             switchFailed: string
             updateFailed: string
+            updateRetained: string
           }
           notices: {
             discardedKeys: string
@@ -906,6 +907,8 @@ export interface TranslationResources {
             repairFailed: string
             sidecarFailed: string
             uninstallFailed: string
+            uninstallRestored: string
+            uninstallRestoreFailed: string
           }
           sysproxy: {
             coreNotReady: string
@@ -1691,6 +1694,7 @@ export interface TranslationResources {
             Failed: string
             Pending: string
             Risky: string
+            TraceFailed: string
           }
           empty: string
           messages: {
@@ -1704,20 +1708,31 @@ export interface TranslationResources {
           }
           summary: {
             aiReady: string
-            attentionTitle: string
+            checkedAt: string
+            detailsComparison: string
+            detailsDirectIpv6: string
             detailsDns: string
             detailsExitIp: string
             detailsIpv6: string
-            detailsIpv6Clean: string
             detailsIsp: string
             detailsTun: string
+            directProbe: string
             disabled: string
             enabled: string
+            exitFailed: string
+            exitLocation: string
+            exitReady: string
             exitUnknown: string
-            healthyTitle: string
             idleTitle: string
-            leakClean: string
-            leakRisk: string
+            ipv6Different: string
+            ipv6Same: string
+            ipv6Unknown: string
+            probeHttp: string
+            probeInvalid: string
+            probeNetwork: string
+            probeNoIpv6: string
+            probeTimeout: string
+            proxyProbe: string
             runningTitle: string
           }
           title: string

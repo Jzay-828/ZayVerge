@@ -221,10 +221,11 @@ impl CoreManager {
     }
 
     #[tracing::instrument(skip_all, level = "info", fields(profile = ?candidate.current, outcome = tracing::field::Empty))]
-    pub(crate) async fn update_config_forced_with_profiles(
+    pub(crate) async fn update_config_with_profiles(
         &self,
-        candidate: &IProfiles,
+        candidate: &mut IProfiles,
         rollback: &IProfiles,
+        force: bool,
     ) -> Result<std::result::Result<ConfigUpdateGuard<'_>, ValidationOutcome>> {
         if handle::Handle::global().is_exiting() {
             return Ok(Err(ValidationOutcome::Skipped {
@@ -235,8 +236,15 @@ impl CoreManager {
             return Ok(Err(ValidationOutcome::Busy));
         }
         let guard = ConfigUpdateGuard(self);
-        self.set_last_update(Instant::now());
+        if force {
+            self.set_last_update(Instant::now());
+        } else if !self.should_update_config() {
+            return Ok(Err(ValidationOutcome::Skipped {
+                reason: ValidationSkipReason::Debounced,
+            }));
+        }
         crate::config::profiles::supersede_selected_activation();
+        let previous_runtime = Config::runtime().await.data_arc();
 
         let outcome = match PROFILE_SELECTIONS_PENDING_COMMIT
             .scope(true, self.perform_config_update(Some(candidate)))
@@ -245,8 +253,7 @@ impl CoreManager {
             Ok(outcome) => outcome,
             Err(error) => {
                 tracing::Span::current().record("outcome", "rolled_back");
-                self.restore_profile_config(rollback).await?;
-                return Err(error);
+                return Err(self.restore_profile_config(&previous_runtime, rollback, error).await);
             }
         };
         if !outcome.is_valid() {
@@ -254,27 +261,46 @@ impl CoreManager {
             crate::config::profiles::restore_selected_nodes().await;
             return Ok(Err(outcome));
         }
-        match candidate.save_file().await {
+        match candidate.save_candidate().await {
             Ok(()) => {
                 tracing::Span::current().record("outcome", "committed");
                 Ok(Ok(guard))
             }
             Err(error) => {
                 tracing::Span::current().record("outcome", "save_rolled_back");
-                self.restore_profile_config(rollback).await?;
-                Err(error)
+                Err(self.restore_profile_config(&previous_runtime, rollback, error).await)
             }
         }
     }
 
-    async fn restore_profile_config(&self, profiles: &IProfiles) -> Result<()> {
-        let outcome = self.perform_config_update(Some(profiles)).await?;
-        if outcome.is_valid() {
+    async fn restore_profile_config(
+        &self,
+        previous: &IRuntime,
+        profiles: &IProfiles,
+        cause: anyhow::Error,
+    ) -> anyhow::Error {
+        let restored = async {
+            // Regenerating the previous profile would lose active runtime overrides such as proxy chains.
+            let outcome = if previous.config.is_some() {
+                let runtime = Config::runtime().await;
+                let transaction = DraftTransaction::begin(vec![&runtime])?;
+                runtime.edit_draft(|draft| draft.clone_from(previous));
+                self.validate_and_apply(transaction).await?
+            } else {
+                self.perform_config_update(Some(profiles)).await?
+            };
+            anyhow::ensure!(
+                outcome.is_valid(),
+                "failed to restore previous Core configuration: {outcome}"
+            );
             crate::config::profiles::restore_selected_nodes().await;
-            handle::Handle::refresh_clash();
             Ok(())
-        } else {
-            Err(anyhow!("failed to restore previous Core configuration: {outcome}"))
+        }
+        .await;
+        handle::Handle::refresh_clash();
+        match restored {
+            Ok(()) => cause.context("The previous Core configuration was restored"),
+            Err(error) => crate::core::proxy_control::rollback_failure(cause, error),
         }
     }
 

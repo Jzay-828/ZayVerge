@@ -193,6 +193,8 @@ const handlers: Record<
     ),
   'reactivate_profiles::error': (msg) => showNotice.error(msg),
   update_failed: (msg) => showNotice.error(msg),
+  profile_update_retained: (msg) =>
+    showNotice.error('profiles.page.feedback.errors.updateRetained', msg),
   'config_validate::boot_error': (msg) =>
     showNotice.error('shared.feedback.validation.config.bootFailed', msg),
   'config_validate::error': (msg) =>

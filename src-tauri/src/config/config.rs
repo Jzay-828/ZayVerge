@@ -238,7 +238,15 @@ impl Config {
     }
 
     pub(crate) async fn generate_with_dns(profiles: &IProfiles, candidate: Option<Mapping>) -> Result<()> {
-        let (mut config, exists_keys, logs, dns_override) = enhance::enhance(profiles, candidate).await?;
+        Self::generate_from(profiles, candidate, &dirs::app_profiles_dir()?).await
+    }
+
+    pub(crate) async fn generate_from(
+        profiles: &IProfiles,
+        dns: Option<Mapping>,
+        profile_dir: &std::path::Path,
+    ) -> Result<()> {
+        let (mut config, exists_keys, logs, dns_override) = enhance::enhance(profiles, dns, profile_dir).await?;
 
         resolve_provider_path_conflicts(&mut config, &dirs::app_home_dir()?)?;
         sanitize_tunnels_proxy(&mut config);
@@ -287,6 +295,8 @@ impl Config {
     /// Commits drafts during exit/restart/shutdown so user changes are not lost.
     pub async fn apply_all_and_save_file() {
         logging!(debug, Type::Config, "save all draft data");
+        // A backup restore stages all three files together. Exit must not commit a partial restore.
+        let _profile_write = super::profiles::PROFILE_WRITE_LOCK.lock().await;
         let save_clash_task = AsyncHandler::spawn(|| async {
             let clash = Self::clash().await;
             clash.apply();
@@ -300,7 +310,6 @@ impl Config {
         });
 
         let save_profiles_task = AsyncHandler::spawn(|| async {
-            let _profile_write = super::profiles::PROFILE_WRITE_LOCK.lock().await;
             let profiles = Self::profiles().await;
             profiles.apply();
             logging_error!(Type::Config, profiles.data_arc().save_file().await);

@@ -89,11 +89,11 @@ mod windows_impl {
         ptr,
         sync::{
             LazyLock,
-            atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+            atomic::{AtomicBool, AtomicU32, Ordering},
         },
-        time::{Duration, Instant},
+        time::Duration,
     };
-    use tokio::sync::Notify;
+    use tokio::{sync::Notify, time::Instant};
     use windows_sys::Win32::{
         Foundation::{HANDLE, NO_ERROR},
         NetworkManagement::{
@@ -201,7 +201,6 @@ mod windows_impl {
     static WATCH_GUARD: Mutex<Option<WindowsWatchGuard>> = Mutex::new(None);
     static WORKER_STARTED: AtomicBool = AtomicBool::new(false);
     static PENDING_REASONS: AtomicU32 = AtomicU32::new(0);
-    static TRIGGER_SEQ: AtomicU64 = AtomicU64::new(0);
     static TRIGGER_NOTIFY: LazyLock<Notify> = LazyLock::new(Notify::new);
 
     #[allow(dead_code)]
@@ -378,31 +377,78 @@ mod windows_impl {
         HealAction::NetworkSwitch
     }
 
-    fn should_run_heal(
-        now: Instant,
+    #[derive(Default)]
+    struct HealSchedule {
+        baseline: UpstreamSnapshot,
         last_heal: Option<Instant>,
-        last_core_update: Option<Instant>,
-        reason_mask: u32,
-    ) -> bool {
-        if reason_mask == 0 {
-            return false;
+        recheck: Option<Instant>,
+    }
+
+    impl HealSchedule {
+        fn observe(
+            &mut self,
+            now: Instant,
+            reasons: u32,
+            current: UpstreamSnapshot,
+            last_core_update: Option<Instant>,
+        ) -> HealAction {
+            self.recheck = None;
+            let action = decide_heal_action(reasons, &self.baseline, &current);
+            // A disconnect invalidates the baseline even when the same Wi-Fi returns.
+            if !current.is_online() {
+                self.baseline = UpstreamSnapshot::default();
+            }
+            if action == HealAction::Skip {
+                return action;
+            }
+            let cooldown = self.last_heal.map(|last| last + MIN_HEAL_COOLDOWN);
+            let grace = last_core_update
+                .filter(|_| action == HealAction::NetworkSwitch)
+                .map(|updated| updated + POST_CORE_UPDATE_GRACE);
+            if let Some(until) = cooldown.max(grace).filter(|until| *until > now) {
+                // Keep the last handled route for the comparison when the timer fires.
+                self.recheck = Some(until);
+                return HealAction::Skip;
+            }
+            self.last_heal = Some(now);
+            if !current.is_online() {
+                self.recheck = Some(now + MIN_HEAL_COOLDOWN);
+            }
+            self.baseline = current;
+            action
         }
-        // Always honor power-resume even shortly after a config reload, while suppressing
-        // self-inflicted route-change noise right after a TUN/core update.
-        if reason_mask == REASON_NETWORK_CHANGE
-            && last_core_update.is_some_and(|ts| now.saturating_duration_since(ts) < POST_CORE_UPDATE_GRACE)
-        {
-            return false;
+    }
+
+    async fn next_heal_reasons(trigger: &Notify, pending: &AtomicU32, recheck: Option<Instant>) -> u32 {
+        // A timer only rechecks the route. Replaying a power notification would close sockets twice.
+        let mut reasons = if recheck.is_some() { REASON_NETWORK_CHANGE } else { 0 };
+        let mut due = recheck;
+        let mut limit = recheck;
+        loop {
+            if let Some(deadline) = due {
+                tokio::select! {
+                    biased;
+                    _ = tokio::time::sleep_until(deadline) => return reasons | pending.swap(0, Ordering::AcqRel),
+                    _ = trigger.notified() => {}
+                }
+            } else {
+                trigger.notified().await;
+            }
+            let incoming = pending.swap(0, Ordering::AcqRel);
+            if incoming != 0 {
+                reasons |= incoming;
+                if recheck.is_some() && incoming & REASON_POWER_RESUME == 0 {
+                    continue;
+                }
+                let now = Instant::now();
+                let latest = *limit.get_or_insert_with(|| now + MIN_HEAL_COOLDOWN);
+                due = Some(latest.min(now + DEBOUNCE_WINDOW));
+            }
         }
-        if last_heal.is_some_and(|ts| now.saturating_duration_since(ts) < MIN_HEAL_COOLDOWN) {
-            return false;
-        }
-        true
     }
 
     fn enqueue_heal(reason_bit: u32) {
         PENDING_REASONS.fetch_or(reason_bit, Ordering::AcqRel);
-        TRIGGER_SEQ.fetch_add(1, Ordering::AcqRel);
         TRIGGER_NOTIFY.notify_one();
     }
 
@@ -549,59 +595,33 @@ mod windows_impl {
     }
 
     async fn heal_worker_loop() {
-        let mut last_heal: Option<Instant> = None;
-        let mut last_snapshot = capture_upstream_snapshot();
+        let mut schedule = HealSchedule {
+            baseline: capture_upstream_snapshot(),
+            ..HealSchedule::default()
+        };
 
         loop {
-            TRIGGER_NOTIFY.notified().await;
-
-            // Debounce bursty OS notifications until network interfaces settle.
-            loop {
-                let seq = TRIGGER_SEQ.load(Ordering::Acquire);
-                tokio::time::sleep(DEBOUNCE_WINDOW).await;
-                if TRIGGER_SEQ.load(Ordering::Acquire) == seq {
-                    break;
-                }
-            }
-
-            let reasons = PENDING_REASONS.swap(0, Ordering::AcqRel);
+            let reasons = next_heal_reasons(&TRIGGER_NOTIFY, &PENDING_REASONS, schedule.recheck.take()).await;
             if Handle::global().is_exiting() {
                 break;
             }
 
             let manager = CoreManager::global();
-            if matches!(*manager.get_running_mode(), RunningMode::NotRunning) {
+            if matches!(*manager.get_running_mode(), RunningMode::NotRunning)
+                || manager.current_core_readiness_generation().is_none()
+            {
                 continue;
             }
 
-            let current_snapshot = capture_upstream_snapshot();
-            let action = decide_heal_action(reasons, &last_snapshot, &current_snapshot);
-            last_snapshot = current_snapshot;
-
-            if action == HealAction::Skip {
-                logging!(
-                    debug,
-                    Type::Core,
-                    "[NetworkWatch] ignored non-disruptive event (reason={}); primary upstream route unchanged or offline",
-                    format_reasons(reasons)
-                );
-                continue;
+            let action = schedule.observe(
+                Instant::now(),
+                reasons,
+                capture_upstream_snapshot(),
+                manager.get_last_update().map(|ts| Instant::from_std(*ts)),
+            );
+            if action != HealAction::Skip {
+                perform_self_heal(format_reasons(reasons), action).await;
             }
-
-            let now = Instant::now();
-            let last_core_update = manager.get_last_update().map(|ts| *ts);
-            if !should_run_heal(now, last_heal, last_core_update, reasons) {
-                logging!(
-                    debug,
-                    Type::Core,
-                    "[NetworkWatch] skipped heal (reason={}) due to cooldown/grace window",
-                    format_reasons(reasons)
-                );
-                continue;
-            }
-
-            last_heal = Some(now);
-            perform_self_heal(format_reasons(reasons), action).await;
         }
     }
 
@@ -659,11 +679,13 @@ mod windows_impl {
     #[cfg(test)]
     mod tests {
         use super::{
-            HealAction, IF_TYPE_PROP_VIRTUAL, IF_TYPE_SOFTWARE_LOOPBACK, IF_TYPE_TUNNEL, MIN_HEAL_COOLDOWN,
-            POST_CORE_UPDATE_GRACE, REASON_NETWORK_CHANGE, REASON_POWER_RESUME, UpstreamSnapshot, decide_heal_action,
-            format_reasons, is_fakeip_v4, is_ignored_interface_metadata, is_non_routable_host_v4, should_run_heal,
+            HealAction, HealSchedule, IF_TYPE_PROP_VIRTUAL, IF_TYPE_SOFTWARE_LOOPBACK, IF_TYPE_TUNNEL,
+            MIN_HEAL_COOLDOWN, POST_CORE_UPDATE_GRACE, REASON_NETWORK_CHANGE, REASON_POWER_RESUME, UpstreamSnapshot,
+            decide_heal_action, format_reasons, is_fakeip_v4, is_ignored_interface_metadata, is_non_routable_host_v4,
+            next_heal_reasons,
         };
-        use std::time::{Duration, Instant};
+        use std::{sync::atomic::AtomicU32, time::Duration};
+        use tokio::{sync::Notify, time::Instant};
 
         fn wifi_snapshot(gw: [u8; 4], ip: [u8; 4]) -> UpstreamSnapshot {
             UpstreamSnapshot {
@@ -758,22 +780,56 @@ mod windows_impl {
         }
 
         #[test]
-        fn should_run_heal_respects_grace_and_cooldown() {
+        fn a_real_route_change_waits_for_grace_but_resume_bypasses_it() {
             let base = Instant::now();
-            assert!(!should_run_heal(base, None, None, 0));
-            assert!(should_run_heal(base, None, None, REASON_NETWORK_CHANGE));
-
-            // Suppress network-change noise right after a core update
+            let mut schedule = HealSchedule::default();
+            let wifi = wifi_snapshot([192, 168, 1, 1], [192, 168, 1, 10]);
             let after_update = base + POST_CORE_UPDATE_GRACE - Duration::from_millis(500);
-            assert!(!should_run_heal(after_update, None, Some(base), REASON_NETWORK_CHANGE));
-            // But always allow power resume even right after a core update
-            assert!(should_run_heal(after_update, None, Some(base), REASON_POWER_RESUME));
+            assert_eq!(
+                schedule.observe(after_update, REASON_NETWORK_CHANGE, wifi.clone(), Some(base)),
+                HealAction::Skip
+            );
+            assert_eq!(schedule.recheck, Some(base + POST_CORE_UPDATE_GRACE));
+            assert_eq!(
+                schedule.observe(after_update, REASON_POWER_RESUME, wifi.clone(), Some(base)),
+                HealAction::PowerResume
+            );
+            assert_eq!(
+                schedule.observe(after_update, REASON_POWER_RESUME, wifi, None),
+                HealAction::Skip
+            );
+            assert_eq!(schedule.recheck, Some(after_update + MIN_HEAL_COOLDOWN));
+        }
 
-            // Respect cooldown after a recent heal
-            let within_cooldown = base + MIN_HEAL_COOLDOWN - Duration::from_millis(500);
-            assert!(!should_run_heal(within_cooldown, Some(base), None, REASON_POWER_RESUME));
-            let past_cooldown = base + MIN_HEAL_COOLDOWN + Duration::from_millis(100);
-            assert!(should_run_heal(past_cooldown, Some(base), None, REASON_POWER_RESUME));
+        #[tokio::test(start_paused = true)]
+        async fn late_wifi_is_healed_once_at_the_deadline_without_another_notification() {
+            let mut schedule = HealSchedule::default();
+            let resume = Instant::now();
+            let initial = wifi_snapshot([10, 0, 0, 1], [10, 0, 0, 2]);
+            let final_route = wifi_snapshot([192, 168, 1, 1], [192, 168, 1, 10]);
+            assert_eq!(
+                schedule.observe(resume, REASON_POWER_RESUME, UpstreamSnapshot::default(), None),
+                HealAction::PowerResume
+            );
+            tokio::time::advance(Duration::from_secs(4)).await;
+            assert_eq!(
+                schedule.observe(Instant::now(), REASON_NETWORK_CHANGE, initial, None),
+                HealAction::Skip
+            );
+            let trigger = Notify::new();
+            let pending = AtomicU32::new(0);
+            let reasons = next_heal_reasons(&trigger, &pending, schedule.recheck.take()).await;
+            assert_eq!(Instant::now(), resume + MIN_HEAL_COOLDOWN);
+            assert_eq!(
+                schedule.observe(Instant::now(), reasons, final_route.clone(), None),
+                HealAction::NetworkSwitch
+            );
+            tokio::time::advance(Duration::from_millis(2500)).await;
+            assert_eq!(
+                schedule.observe(Instant::now(), REASON_NETWORK_CHANGE, final_route, None),
+                HealAction::Skip
+            );
+            assert_eq!(schedule.recheck, None);
         }
 
         #[test]

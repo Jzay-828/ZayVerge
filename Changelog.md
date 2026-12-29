@@ -19,6 +19,24 @@
        scripts-workflow/group_platforms.sh regroups, --check verifies
      HTML comments are stripped by the update dialog's sanitizer and hidden on
      GitHub, so they never reach users. -->
+## v1.4.2
+
+<details>
+<summary><strong> 🐞 修复问题 </strong></summary>
+
+- 修复首次新建本地或远程配置后，订阅已选中但节点未加载的问题
+- 修复订阅自动更新遇到内核忙碌时，节点仍停留在旧版本的问题
+- 修复连续切换多个策略组时，部分节点选择丢失的问题
+- 修复本地或 WebDAV 备份恢复失败时，原配置可能被部分覆盖的问题
+- 修复网络体检将平台或出口查询失败误报为 IPv6 异常、将探测超时显示为正常的问题
+
+**🖥️ Windows**
+
+- Windows：修复取消服务卸载或卸载失败后内核可能停止运行的问题
+- Windows：修复休眠唤醒后网络较晚恢复时，代理和 DNS 未及时恢复的问题
+
+</details>
+
 ## v1.4.1
 
 <details>

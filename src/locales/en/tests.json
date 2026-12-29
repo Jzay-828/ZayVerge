@@ -52,42 +52,54 @@
         "checkupAll": "Quick Checkup",
         "showDetails": "Details",
         "hideDetails": "Hide Details",
-        "disableIpv6": "Disable IPv6"
+        "disableIpv6": "Disable proxy IPv6"
       },
       "empty": "No unlock test items",
       "messages": {
         "detectionFailedWithName": "Detection failed for {{name}}",
         "detectionTimeout": "Detection timeout or failed",
-        "ipv6Disabled": "Proxy IPv6 disabled, re-run checkup to verify"
+        "ipv6Disabled": "Proxy IPv6 disabled. Checking again…"
       },
       "title": "Network Checkup",
       "sections": {
-        "ai": "AI Readiness",
+        "ai": "AI connectivity",
         "media": "Streaming Unlock"
       },
       "summary": {
-        "idleTitle": "Click Quick Checkup to verify exit IP, AI access, and streaming unlock",
-        "runningTitle": "Checking exit route, leak status, AI access, and streaming unlock...",
-        "healthyTitle": "Network environment looks healthy",
-        "attentionTitle": "Direct IPv6 connectivity detected (possible leak)",
-        "aiReady": "AI {{ok}}/{{total}} ready",
-        "leakClean": "No IPv6 leak",
-        "leakRisk": "IPv6 exposed",
+        "idleTitle": "Click Quick Checkup to check your exit IP, IPv6 addresses, AI connectivity and streaming access",
+        "runningTitle": "Checking exit IP, IPv6 addresses and AI connectivity…",
+        "checkedAt": "Last network check · {{time}}",
+        "aiReady": "AI checks passed {{ok}}/{{total}}",
+        "ipv6Same": "IPv6 addresses match",
+        "ipv6Different": "IPv6 addresses differ",
+        "ipv6Unknown": "IPv6 inconclusive",
+        "directProbe": "Without an explicit proxy · {{reason}}",
+        "proxyProbe": "With an explicit proxy · {{reason}}",
+        "probeTimeout": "Probe timed out",
+        "probeNetwork": "Network request failed",
+        "probeHttp": "Probe returned an HTTP error",
+        "probeInvalid": "Invalid probe response",
+        "probeNoIpv6": "No IPv6 address returned",
         "exitUnknown": "Exit pending",
+        "exitFailed": "Exit IP lookup failed",
+        "exitReady": "Exit IP found",
+        "exitLocation": "Exit {{location}}",
         "detailsExitIp": "Exit IP",
         "detailsIsp": "ISP / ASN",
-        "detailsIpv6": "IPv6 Leak Check",
-        "detailsIpv6Clean": "No direct IPv6 exposure detected",
+        "detailsIpv6": "Proxy IPv6",
+        "detailsDirectIpv6": "IPv6 without an explicit proxy",
+        "detailsComparison": "This check compares IPv6 addresses with and without an explicit proxy. Both requests may go through TUN.",
         "detailsDns": "DNS Mode",
         "detailsTun": "TUN Mode",
         "enabled": "Enabled",
         "disabled": "Disabled"
       },
       "aiStatus": {
-        "Available": "Available",
+        "Available": "Probe passed",
         "Blocked": "Region Blocked",
-        "Risky": "Restricted",
+        "Risky": "Inconclusive",
         "Failed": "Failed",
+        "TraceFailed": "Unknown exit region",
         "Pending": "Pending"
       }
     }

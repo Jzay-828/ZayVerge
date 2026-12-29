@@ -24,24 +24,7 @@ impl IClashTemp {
         };
 
         match map_result {
-            Ok(mut map) => {
-                let template_map = Self::template().0;
-                for (key, value) in template_map.into_iter() {
-                    if !map.contains_key(&key) {
-                        map.insert(key, value);
-                    }
-                }
-
-                // 确保 secret 字段存在且不为空
-                if let Some(val) = map.get_mut("secret")
-                    && let Value::String(s) = val
-                    && s.is_empty()
-                {
-                    *s = Self::generate_secret();
-                }
-
-                Self(Self::guard(map))
-            }
+            Ok(map) => Self::from_mapping(map),
             Err(err) => {
                 logging!(
                     error,
@@ -51,6 +34,20 @@ impl IClashTemp {
                 Self::template()
             }
         }
+    }
+
+    pub(super) fn from_mapping(mut map: Mapping) -> Self {
+        for (key, value) in Self::template().0 {
+            if !map.contains_key(&key) {
+                map.insert(key, value);
+            }
+        }
+        if let Some(Value::String(secret)) = map.get_mut("secret")
+            && secret.is_empty()
+        {
+            *secret = Self::generate_secret();
+        }
+        Self(Self::guard(map))
     }
 
     pub fn template() -> Self {

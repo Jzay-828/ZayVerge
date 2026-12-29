@@ -1,17 +1,20 @@
-use crate::core::notify::NoticeStatus;
-use crate::core::notify::{Refresh, announce};
+use crate::core::notify::{NoticeStatus, Refresh, announce};
 use crate::{
     cmd,
-    config::{
-        Config, PrfItem, PrfOption,
-        profiles::{profiles_rollback_update_safe, profiles_snapshot_for_rollback, profiles_update_item_safe},
+    config::{Config, IProfiles, PrfItem, PrfOption, profiles},
+    core::{
+        CoreManager, handle, tray,
+        validate::{ValidationOutcome, ValidationSkipReason},
     },
-    core::{CoreManager, handle, tray, validate::ValidationOutcome},
-    utils::help::{mask_err, mask_url},
+    utils::{
+        help::{mask_err, mask_url},
+        retry::{RetryError, RetryPolicy, retry},
+    },
 };
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 use clash_verge_logging::{Type, logging};
 use smartstring::alias::String;
+use std::{num::NonZeroUsize, time::Duration};
 
 /// Toggle proxy profile
 pub async fn toggle_proxy_profile(profile_index: String) {
@@ -72,9 +75,81 @@ pub async fn switch_proxy_node(group_name: &str, proxy_name: &str) {
     }
 }
 
-async fn should_update_profile(uid: &String, ignore_auto_update: bool) -> Result<Option<(String, Option<PrfOption>)>> {
+async fn commit_profile_change(
+    force: bool,
+    stage: impl FnOnce(&mut IProfiles) -> Result<bool> + Send,
+) -> Result<ValidationOutcome> {
+    if handle::Handle::global().is_exiting() {
+        return Ok(ValidationOutcome::Skipped {
+            reason: ValidationSkipReason::Exiting,
+        });
+    }
+    let (profile_write, config_write) = if force {
+        (
+            profiles::PROFILE_WRITE_LOCK.lock().await,
+            Config::lock_config_write().await,
+        )
+    } else {
+        let Ok(profile_write) = profiles::PROFILE_WRITE_LOCK.try_lock() else {
+            return Ok(ValidationOutcome::Busy);
+        };
+        let Ok(config_write) = Config::try_lock_config_write() else {
+            return Ok(ValidationOutcome::Busy);
+        };
+        (profile_write, config_write)
+    };
+    let result = Config::profiles()
+        .await
+        .with_data_modify(|mut candidate| async move {
+            let original = candidate.clone();
+            let apply = stage(&mut candidate)?;
+            let guard = if apply {
+                match CoreManager::global()
+                    .update_config_with_profiles(&mut candidate, &original, force)
+                    .await?
+                {
+                    Ok(guard) => Some(guard),
+                    Err(outcome) => return Ok((original, Err(outcome))),
+                }
+            } else {
+                candidate.save_candidate().await?;
+                None
+            };
+            let changed = candidate
+                .current
+                .clone()
+                .filter(|uid| original.current.as_ref() != Some(uid));
+            Ok((candidate, Ok((guard, changed))))
+        })
+        .await?;
+    let (guard, changed) = match result {
+        Ok(committed) => committed,
+        Err(outcome) => return Ok(outcome),
+    };
+    let applied = guard.is_some();
+    if applied {
+        profiles::restore_selected_nodes().await;
+    }
+    drop(guard);
+    drop(config_write);
+    drop(profile_write);
+    if applied {
+        announce(Refresh::Clash);
+    }
+    if let Some(current) = changed {
+        handle::Handle::notify_profile_changed(&current);
+    }
+    announce(Refresh::Profiles);
+    Ok(ValidationOutcome::Valid)
+}
+
+pub(crate) async fn create_profile(item: PrfItem) -> Result<ValidationOutcome> {
+    commit_profile_change(true, |profiles| profiles.stage_append(item)).await
+}
+
+async fn should_update_profile(uid: &String, ignore_auto_update: bool) -> Result<Option<(String, PrfItem, bool)>> {
     let profiles = Config::profiles().await;
-    let profiles = profiles.latest_arc();
+    let profiles = profiles.data_arc();
     let item = profiles.get_item(uid)?;
     let is_remote = item.itype.as_ref().is_some_and(|s| s == "remote");
 
@@ -100,27 +175,22 @@ async fn should_update_profile(uid: &String, ignore_auto_update: bool) -> Result
         );
         Ok(Some((
             item.url.clone().ok_or_else(|| anyhow::anyhow!("Profile URL is None"))?,
-            item.option.clone(),
+            item.clone(),
+            profiles.current.as_ref() == Some(uid),
         )))
     }
 }
 
 #[tracing::instrument(skip_all, level = "info", fields(uid = %uid, strategy = tracing::field::Empty, configured_elapsed = tracing::field::Empty, clash_elapsed = tracing::field::Empty, system_elapsed = tracing::field::Empty))]
-async fn perform_profile_update(
+async fn download_profile(
     uid: &String,
     url: &String,
-    opt: Option<&PrfOption>,
+    previous: &PrfItem,
     option: Option<&PrfOption>,
     is_mannual_trigger: bool,
-) -> Result<()> {
-    let merged_opt = PrfOption::merge(opt, option);
-    let profiles = Config::profiles().await;
-    let profiles_arc = profiles.latest_arc();
-    let profile_name = profiles_arc
-        .get_item(uid)
-        .ok()
-        .and_then(|item| item.name.clone())
-        .unwrap_or_else(|| String::from("UnKnown Profile"));
+) -> Result<(PrfItem, bool)> {
+    let merged_opt = PrfOption::merge(previous.option.as_ref(), option);
+    let profile_name = previous.name.as_deref().unwrap_or("Unknown Profile");
 
     #[derive(Clone, Copy)]
     enum Strategy {
@@ -181,14 +251,7 @@ async fn perform_profile_update(
         })
         .await;
     let last_err = match result {
-        Ok((strategy, mut item)) => {
-            // A persistence error must not replay a successful download with another transport.
-            profiles_update_item_safe(uid, &mut item).await?;
-            if !matches!(strategy, Strategy::Configured) {
-                handle::Handle::notice(NoticeStatus::UpdateWithClashProxy, profile_name.as_str());
-            }
-            return Ok(());
-        }
+        Ok((strategy, item)) => return Ok((item, !matches!(strategy, Strategy::Configured))),
         Err(error) => error,
     };
 
@@ -202,80 +265,121 @@ async fn perform_profile_update(
     bail!(last_err)
 }
 
-#[tracing::instrument(skip_all, level = "info", fields(uid = %uid, manual = is_mannual_trigger))]
-pub async fn update_profile(uid: &String, option: Option<&PrfOption>, is_mannual_trigger: bool) -> Result<()> {
-    let url_opt = should_update_profile(uid, is_mannual_trigger).await?;
-
-    let rollback_snapshot = if url_opt.is_some() {
-        profiles_snapshot_for_rollback(uid).await
-    } else {
-        None
-    };
-
-    let profile_persisted = match url_opt {
-        Some((url, opt)) => {
-            perform_profile_update(uid, &url, opt.as_ref(), option, is_mannual_trigger).await?;
-            true
-        }
-        None => false,
-    };
-    let profiles = Config::profiles().await;
-    let is_current = profiles.latest_arc().current.as_ref() == Some(uid);
-    let should_refresh = is_current || (!profile_persisted && is_mannual_trigger);
-
-    if should_refresh {
-        logging!(debug, Type::Config, "[订阅更新] 更新内核配置");
-        match CoreManager::global().update_config_with_force(is_mannual_trigger).await {
-            Ok(outcome) if outcome.is_valid() => announce(Refresh::Clash),
-            Ok(outcome @ (ValidationOutcome::Skipped { .. } | ValidationOutcome::Busy)) if !is_mannual_trigger => {
-                logging!(info, Type::Config, "[订阅更新] 本次配置刷新已跳过: {}", outcome);
-            }
-            result => {
-                let message = match result {
-                    Ok(outcome) => outcome.to_string(),
-                    Err(err) => err.to_string(),
-                };
-                let message = mask_err(&message);
-                let message = if profile_persisted {
-                    if let Some(snapshot) = rollback_snapshot {
-                        match profiles_rollback_update_safe(snapshot).await {
-                            Ok(()) => {
-                                logging!(
-                                    warn,
-                                    Type::Config,
-                                    "[订阅更新] 新订阅校验/应用失败，已自动回滚到上一个可用版本: {}",
-                                    message
-                                );
-                                let _ = CoreManager::global().update_config_forced().await;
-                                announce(Refresh::Profiles);
-                                format!("新订阅校验失败，已自动回滚到上一个可用版本: {message}")
-                            }
-                            Err(rb_err) => {
-                                logging!(
-                                    error,
-                                    Type::Config,
-                                    "[订阅更新] 回滚失败: {rb_err:#}; 原始错误: {message}"
-                                );
-                                format!("订阅校验失败且回滚出错: {message}")
-                            }
-                        }
-                    } else {
-                        format!("订阅已保存，但未能确认已应用到内核: {message}")
-                    }
-                } else {
-                    message
-                };
-                logging!(error, Type::Config, "[订阅更新] 更新失败: {}", message);
-                handle::Handle::notice(NoticeStatus::UpdateFailed, message.as_str());
-                bail!(message);
-            }
-        }
+async fn apply_download_with_retry<Fut>(
+    manual: bool,
+    mut apply: impl FnMut() -> Fut + Send,
+) -> Result<ValidationOutcome>
+where
+    Fut: Future<Output = Result<ValidationOutcome>> + Send,
+{
+    if manual {
+        return apply().await;
     }
 
-    Ok(())
+    let policy = RetryPolicy::fixed(NonZeroUsize::MIN.saturating_add(10), Duration::from_millis(500));
+    retry(policy, |_| {
+        let attempt = apply();
+        async move {
+            match attempt.await {
+                Ok(
+                    outcome @ (ValidationOutcome::Busy
+                    | ValidationOutcome::Skipped {
+                        reason: ValidationSkipReason::Debounced,
+                    }),
+                ) => Err(RetryError::Retry(outcome)),
+                result => Ok(result),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(Ok)
+}
+
+#[tracing::instrument(skip_all, level = "info", fields(uid = %uid, manual))]
+pub async fn update_profile(uid: &String, option: Option<&PrfOption>, manual: bool) -> Result<()> {
+    let Some((url, previous, was_current)) = should_update_profile(uid, manual).await? else {
+        if manual {
+            let outcome = enhance_profiles().await?;
+            ensure!(outcome.is_valid(), "{outcome}");
+            announce(Refresh::Clash);
+        }
+        return Ok(());
+    };
+    let (download, used_proxy) = download_profile(uid, &url, &previous, option, manual).await?;
+    let profile_name = previous.name.as_deref().unwrap_or("Unknown Profile");
+    let result = apply_download_with_retry(manual, || {
+        commit_profile_change(manual, |profiles| {
+            ensure!(
+                !was_current || profiles.current.as_ref() == Some(uid),
+                "The active profile changed during the update"
+            );
+            profiles.stage_update(uid, &previous, &download)
+        })
+    })
+    .await;
+    let (status, message) = match result {
+        Ok(ValidationOutcome::Valid) => {
+            if used_proxy {
+                handle::Handle::notice(NoticeStatus::UpdateWithClashProxy, profile_name);
+            }
+            return Ok(());
+        }
+        Ok(ValidationOutcome::Skipped {
+            reason: ValidationSkipReason::Exiting,
+        }) => return Ok(()),
+        Ok(outcome) => (NoticeStatus::ProfileUpdateRetained, outcome.to_string()),
+        Err(error) => (NoticeStatus::UpdateFailed, format!("{error:#}")),
+    };
+    let message = mask_err(&message);
+    logging!(error, Type::Config, "Profile update failed: {message}");
+    handle::Handle::notice(status, format!("{profile_name}: {message}"));
+    bail!(message)
 }
 
 /// 增强配置
 pub async fn enhance_profiles() -> Result<ValidationOutcome> {
     CoreManager::global().update_config_forced().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ValidationOutcome, ValidationSkipReason, apply_download_with_retry};
+    use std::future::ready;
+
+    #[tokio::test(start_paused = true)]
+    async fn scheduled_updates_retry_contention_but_stop_on_exit_and_exhaustion() -> anyhow::Result<()> {
+        let mut calls = 0;
+        let outcome = apply_download_with_retry(false, || {
+            calls += 1;
+            ready(Ok(match calls {
+                1 => ValidationOutcome::Busy,
+                2 => ValidationOutcome::Skipped {
+                    reason: ValidationSkipReason::Debounced,
+                },
+                _ => ValidationOutcome::Valid,
+            }))
+        })
+        .await?;
+        assert_eq!((outcome, calls), (ValidationOutcome::Valid, 3));
+
+        let exiting = ValidationOutcome::Skipped {
+            reason: ValidationSkipReason::Exiting,
+        };
+        calls = 0;
+        let outcome = apply_download_with_retry(false, || {
+            calls += 1;
+            ready(Ok(exiting.clone()))
+        })
+        .await?;
+        assert_eq!((outcome, calls), (exiting, 1));
+
+        calls = 0;
+        let outcome = apply_download_with_retry(false, || {
+            calls += 1;
+            ready(Ok(ValidationOutcome::Busy))
+        })
+        .await?;
+        assert_eq!((outcome, calls), (ValidationOutcome::Busy, 11));
+        Ok(())
+    }
 }

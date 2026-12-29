@@ -105,6 +105,23 @@ const AI_STATUS_LABEL_KEYS: Record<string, string> = {
   Pending: 'tests.unlock.page.aiStatus.Pending',
 }
 
+const IPV6_STATUS = {
+  same: { label: 'tests.unlock.page.summary.ipv6Same', color: 'success' },
+  different: {
+    label: 'tests.unlock.page.summary.ipv6Different',
+    color: 'warning',
+  },
+  unknown: { label: 'tests.unlock.page.summary.ipv6Unknown', color: 'default' },
+} as const
+
+const IPV6_ERROR_KEYS = {
+  timeout: 'tests.unlock.page.summary.probeTimeout',
+  network: 'tests.unlock.page.summary.probeNetwork',
+  http: 'tests.unlock.page.summary.probeHttp',
+  invalid_response: 'tests.unlock.page.summary.probeInvalid',
+  no_ipv6: 'tests.unlock.page.summary.probeNoIpv6',
+} as const
+
 const normalizeUnlockName = (name: string) => name.trim().toLowerCase()
 const getStatusPriority = (status: string) => (status === 'Pending' ? 0 : 1)
 const mergeOptionalFields = (preferred: UnlockItem, fallback: UnlockItem) => ({
@@ -179,7 +196,12 @@ const UnlockPage = () => {
     () => {
       try {
         const raw = localStorage.getItem(DIAG_RESULTS_STORAGE_KEY)
-        return raw ? (JSON.parse(raw) as NetworkDiagnostics) : null
+        if (!raw) return null
+        const cached = JSON.parse(raw) as NetworkDiagnostics
+        return Object.hasOwn(IPV6_STATUS, cached?.ipv6?.status) &&
+          Array.isArray(cached.ai_checks)
+          ? cached
+          : null
       } catch {
         return null
       }
@@ -261,22 +283,9 @@ const UnlockPage = () => {
 
     try {
       setIsCheckingAll(true)
-      setIsCheckingDiag(true)
       setLoadingItems(unlockItemsRef.current.map((item) => item.name))
 
-      const diagPromise = checkNetworkDiagnostics()
-        .then((diag) => {
-          setDiagnostics(diag)
-          saveDiagnosticsToStorage(diag)
-        })
-        .catch((err) => {
-          console.error('Failed to check network diagnostics:', err)
-          showNotice.error(err)
-        })
-        .finally(() => {
-          setIsCheckingDiag(false)
-        })
-
+      const diagPromise = runDiagnosticsOnly()
       const mediaPromise = checkMediaUnlock(onComplete).then((result) => {
         const sortedItems = result.sort((a, b) => a.name.localeCompare(b.name))
         unlockItemsRef.current = sortedItems
@@ -289,10 +298,11 @@ const UnlockPage = () => {
       showNotice.error('tests.unlock.page.messages.detectionTimeout', err)
       console.error('Failed to check media unlock:', err)
     } finally {
-      const checkedNames = new Set(unlockItemsRef.current.map((item) => item.name))
+      const checkedNames = new Set(
+        unlockItemsRef.current.map((item) => item.name),
+      )
       setLoadingItems((prev) => prev.filter((name) => !checkedNames.has(name)))
       setIsCheckingAll(false)
-      setIsCheckingDiag(false)
     }
   })
 
@@ -331,9 +341,15 @@ const UnlockPage = () => {
 
   const formatAiDetail = (detail?: string) => {
     if (!detail) return ''
-    if (detail === 'RegionNotSupported') return '地区不支持'
-    if (detail === 'NetworkError') return '网络请求失败'
-    if (detail.startsWith('TraceFailed')) return '出口地区未识别'
+    if (detail === 'RegionNotSupported') {
+      return t('tests.statuses.test.unsupportedRegion')
+    }
+    if (detail === 'NetworkError') {
+      return t('tests.unlock.page.summary.probeNetwork')
+    }
+    if (detail.startsWith('TraceFailed')) {
+      return t('tests.unlock.page.aiStatus.TraceFailed')
+    }
     return detail
   }
 
@@ -373,8 +389,10 @@ const UnlockPage = () => {
   }, [aiChecks])
 
   const exitLabel = useMemo(() => {
-    if (!diagnostics?.country_code && !diagnostics?.country) {
-      return t('tests.unlock.page.summary.exitUnknown')
+    if (!diagnostics) return t('tests.unlock.page.summary.exitUnknown')
+    if (!diagnostics.exit_ip) return t('tests.unlock.page.summary.exitFailed')
+    if (!diagnostics.country_code && !diagnostics.country) {
+      return t('tests.unlock.page.summary.exitReady')
     }
     const flag = countryCodeToFlag(diagnostics.country_code)
     const location = [
@@ -383,8 +401,27 @@ const UnlockPage = () => {
     ]
       .filter(Boolean)
       .join(' · ')
-    return `${flag ? `${flag} ` : ''}${location}`
+    return t('tests.unlock.page.summary.exitLocation', {
+      location: `${flag ? `${flag} ` : ''}${location}`,
+    })
   }, [diagnostics, t])
+
+  const ipv6 = diagnostics?.ipv6
+  const ipv6Errors =
+    ipv6?.status === 'unknown'
+      ? [
+          ipv6.direct_error &&
+            t('tests.unlock.page.summary.directProbe', {
+              reason: t(IPV6_ERROR_KEYS[ipv6.direct_error]),
+            }),
+          ipv6.proxy_error &&
+            t('tests.unlock.page.summary.proxyProbe', {
+              reason: t(IPV6_ERROR_KEYS[ipv6.proxy_error]),
+            }),
+        ]
+          .filter(Boolean)
+          .join(' / ')
+      : ''
 
   const isBusy = isCheckingAll || isCheckingDiag || loadingItems.length > 0
 
@@ -443,23 +480,9 @@ const UnlockPage = () => {
                   flex: 1,
                 }}
               >
-                {diagnostics &&
-                (diagnostics.ipv6_direct_exposed ||
-                  !diagnostics.exit_ip ||
-                  (aiStats.hasRun && aiStats.ok < aiStats.total)) ? (
-                  <WarningAmberRounded
-                    sx={{ color: theme.palette.warning.main, fontSize: 22 }}
-                  />
-                ) : (
-                  <ShieldOutlined
-                    sx={{
-                      color: diagnostics
-                        ? theme.palette.success.main
-                        : 'var(--cv-label-2)',
-                      fontSize: 22,
-                    }}
-                  />
-                )}
+                <ShieldOutlined
+                  sx={{ color: 'var(--cv-label-2)', fontSize: 22 }}
+                />
                 <Box sx={{ minWidth: 0 }}>
                   <Typography
                     variant="subtitle1"
@@ -471,13 +494,11 @@ const UnlockPage = () => {
                   >
                     {isCheckingDiag
                       ? t('tests.unlock.page.summary.runningTitle')
-                      : !diagnostics
-                        ? t('tests.unlock.page.summary.idleTitle')
-                        : diagnostics.ipv6_direct_exposed ||
-                            !diagnostics.exit_ip ||
-                            (aiStats.hasRun && aiStats.ok < aiStats.total)
-                          ? t('tests.unlock.page.summary.attentionTitle')
-                          : t('tests.unlock.page.summary.healthyTitle')}
+                      : diagnostics
+                        ? t('tests.unlock.page.summary.checkedAt', {
+                            time: diagnostics.check_time,
+                          })
+                        : t('tests.unlock.page.summary.idleTitle')}
                   </Typography>
                   <Box
                     sx={{
@@ -491,9 +512,23 @@ const UnlockPage = () => {
                     <Chip
                       size="small"
                       variant="outlined"
+                      color={
+                        diagnostics && !diagnostics.exit_ip
+                          ? 'error'
+                          : 'default'
+                      }
                       label={exitLabel}
                       sx={{ fontSize: '0.75rem' }}
                     />
+                    {ipv6 && (
+                      <Chip
+                        size="small"
+                        color={IPV6_STATUS[ipv6.status].color}
+                        variant="outlined"
+                        label={t(IPV6_STATUS[ipv6.status].label)}
+                        sx={{ fontSize: '0.75rem' }}
+                      />
+                    )}
                     {aiStats.hasRun && (
                       <Chip
                         size="small"
@@ -511,29 +546,24 @@ const UnlockPage = () => {
                         sx={{ fontWeight: 600, fontSize: '0.75rem' }}
                       />
                     )}
-                    {diagnostics && (
-                      <Chip
-                        size="small"
-                        color={
-                          diagnostics.ipv6_direct_exposed
-                            ? 'warning'
-                            : 'success'
-                        }
-                        variant="outlined"
-                        label={
-                          diagnostics.ipv6_direct_exposed
-                            ? t('tests.unlock.page.summary.leakRisk')
-                            : t('tests.unlock.page.summary.leakClean')
-                        }
-                        sx={{ fontSize: '0.75rem' }}
-                      />
-                    )}
                   </Box>
+                  {ipv6Errors && (
+                    <Typography
+                      variant="caption"
+                      sx={{
+                        display: 'block',
+                        color: 'var(--cv-label-2)',
+                        mt: 0.5,
+                      }}
+                    >
+                      {ipv6Errors}
+                    </Typography>
+                  )}
                 </Box>
               </Box>
 
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
-                {diagnostics?.ipv6_direct_exposed &&
+                {diagnostics?.ipv6.status === 'different' &&
                   diagnostics.ipv6_enabled_in_clash && (
                     <Button
                       size="small"
@@ -635,9 +665,9 @@ const UnlockPage = () => {
                       <Typography variant="caption">
                         {t('tests.unlock.page.summary.detailsIpv6')}：
                         <Box component="span" sx={{ color: 'var(--cv-label)' }}>
-                          {diagnostics.ipv6_direct_exposed
-                            ? maskIp(diagnostics.direct_ipv6)
-                            : t('tests.unlock.page.summary.detailsIpv6Clean')}
+                          {diagnostics.ipv6_enabled_in_clash
+                            ? t('tests.unlock.page.summary.enabled')
+                            : t('tests.unlock.page.summary.disabled')}
                         </Box>
                       </Typography>
                     </Grid>
@@ -657,6 +687,18 @@ const UnlockPage = () => {
                       </Typography>
                     </Grid>
                   </Grid>
+                  {ipv6?.status === 'different' && (
+                    <Typography variant="caption" sx={{ display: 'block' }}>
+                      {t('tests.unlock.page.summary.detailsDirectIpv6')}：
+                      {maskIp(ipv6.direct_ipv6)}
+                    </Typography>
+                  )}
+                  <Typography
+                    variant="caption"
+                    sx={{ color: 'var(--cv-label-2)' }}
+                  >
+                    {t('tests.unlock.page.summary.detailsComparison')}
+                  </Typography>
                 </>
               )}
             </Collapse>

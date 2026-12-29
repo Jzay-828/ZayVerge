@@ -6,10 +6,7 @@ use crate::utils::window_manager::WindowManager;
 use crate::{
     config::{
         Config, IProfiles, PrfItem, PrfOption,
-        profiles::{
-            PROFILE_WRITE_LOCK, profiles_append_item_with_filedata_safe, profiles_patch_item_safe,
-            profiles_reorder_safe, profiles_save_file_safe,
-        },
+        profiles::{PROFILE_WRITE_LOCK, profiles_patch_item_safe, profiles_reorder_safe, profiles_save_file_safe},
         profiles_append_item_safe,
     },
     core::{CoreManager, handle, timer::Timer, tray::Tray, validate::ValidationOutcome},
@@ -123,17 +120,22 @@ pub async fn reorder_profile(active_id: std::string::String, over_id: std::strin
 #[specta::specta]
 pub async fn create_profile(item: ProfileCreate, file_data: Option<std::string::String>) -> CmdResult {
     let item: PrfItem = item.into();
-    let file_data = file_data.map(String::from);
-    match profiles_append_item_with_filedata_safe(&item, file_data).await {
-        Ok(_) => {
-            profiles_save_file_safe()
-                .await
-                .with_error_code("PROFILE_CREATE_FAILED")?;
-            logging_error!(Type::Timer, Timer::global().refresh().await);
-            Ok(())
-        }
-        Err(err) => Err(coded_error("PROFILE_CREATE_FAILED", err)),
+    let error_code = if item.itype.as_deref() == Some("remote") {
+        "PROFILE_CREATE_DOWNLOAD_FAILED"
+    } else {
+        "PROFILE_CREATE_FAILED"
+    };
+    let item = PrfItem::from(&item, file_data.map(String::from))
+        .await
+        .with_error_code(error_code)?;
+    let outcome = feat::create_profile(item)
+        .await
+        .with_error_code("PROFILE_CREATE_FAILED")?;
+    if !outcome.is_valid() {
+        return Err(coded_error("PROFILE_CREATE_FAILED", outcome));
     }
+    logging_error!(Type::Timer, Timer::global().refresh().await);
+    Ok(())
 }
 
 #[tauri::command]
@@ -154,6 +156,7 @@ pub async fn update_profile(index: std::string::String, option: Option<PrfOption
 pub async fn delete_profile(index: std::string::String) -> CmdResult {
     let index: String = index.into();
     let profile_write_guard = PROFILE_WRITE_LOCK.lock().await;
+    let config_write = Config::lock_config_write().await;
 
     let profiles = Config::profiles().await;
     let result = profiles
@@ -162,7 +165,7 @@ pub async fn delete_profile(index: std::string::String) -> CmdResult {
             let (should_update, plan) = candidate.plan_delete_item(&index)?;
             let guard = if should_update {
                 match CoreManager::global()
-                    .update_config_forced_with_profiles(&candidate, &original)
+                    .update_config_with_profiles(&mut candidate, &original, true)
                     .await?
                 {
                     Ok(guard) => Some(guard),
@@ -189,6 +192,7 @@ pub async fn delete_profile(index: std::string::String) -> CmdResult {
         profiles::activate_selected_nodes();
     }
     drop(config_update_guard);
+    drop(config_write);
     drop(profile_write_guard);
 
     if let Err(e) = Tray::global().update_tooltip().await {

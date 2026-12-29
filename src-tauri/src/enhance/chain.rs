@@ -1,10 +1,8 @@
 use super::SeqMap;
-use crate::{
-    config::PrfItem,
-    utils::{dirs, help},
-};
+use crate::{config::PrfItem, utils::help};
 use serde_yaml_ng::Mapping;
 use smartstring::alias::String;
+use std::path::Path;
 use tokio::fs;
 
 #[derive(Debug, Clone)]
@@ -30,15 +28,27 @@ pub enum ChainSupport {
 
 // Helper trait to allow async conversion
 pub trait AsyncChainItemFrom {
-    async fn from_async(item: &PrfItem) -> Option<ChainItem>;
+    async fn from_async(item: &PrfItem, directory: &Path) -> Option<ChainItem>;
 }
 
 impl AsyncChainItemFrom for Option<ChainItem> {
-    async fn from_async(item: &PrfItem) -> Self {
+    async fn from_async(item: &PrfItem, directory: &Path) -> Self {
         let itype = item.itype.as_ref()?.as_str();
         let file = item.file.clone()?;
         let uid = item.uid.clone().unwrap_or_else(|| "".into());
-        let path = dirs::app_profiles_dir().ok()?.join(file.as_str());
+        let path = directory.join(file.as_str());
+
+        if let Some(data) = &item.file_data {
+            let data = match itype {
+                "script" => ChainType::Script(data.clone()),
+                "merge" => ChainType::Merge(help::parse_mapping_content(data.to_string(), &path).await.ok()?),
+                "rules" => ChainType::Rules(serde_yaml_ng::from_str(data).ok()?),
+                "proxies" => ChainType::Proxies(serde_yaml_ng::from_str(data).ok()?),
+                "groups" => ChainType::Groups(serde_yaml_ng::from_str(data).ok()?),
+                _ => return None,
+            };
+            return Some(ChainItem { uid, data });
+        }
 
         if !path.exists() {
             return None;

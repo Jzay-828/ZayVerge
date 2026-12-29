@@ -49,3 +49,34 @@ it('applies and records independent group selections while another group is pend
   )
   expect(firstSuccess).toHaveBeenCalledOnce()
 })
+
+it('keeps each group on one page and coalesces changes only within a pending group', async () => {
+  vi.clearAllMocks()
+  let finishFirst!: () => void
+  vi.mocked(selectNodeForGroup).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finishFirst = resolve
+      }),
+  )
+  const page = useProxySelection()
+  page.changeProxy('A', 'first')
+  page.changeProxy('B', 'second')
+  page.changeProxy('A', 'superseded')
+  page.changeProxy('C', 'third')
+  page.changeProxy('A', 'last')
+
+  await vi.waitFor(() => expect(record).toHaveBeenCalledTimes(2))
+  expect(record).toHaveBeenCalledWith('B', 'second')
+  expect(record).toHaveBeenCalledWith('C', 'third')
+  finishFirst()
+  await vi.waitFor(() => expect(record).toHaveBeenCalledTimes(4))
+  expect(record).toHaveBeenNthCalledWith(3, 'A', 'first')
+  expect(record).toHaveBeenLastCalledWith('A', 'last')
+  expect(vi.mocked(selectNodeForGroup).mock.calls).toEqual([
+    ['A', 'first'],
+    ['B', 'second'],
+    ['C', 'third'],
+    ['A', 'last'],
+  ])
+})

@@ -1,15 +1,18 @@
 use crate::{
-    config::{Config, IClashTemp, IProfiles, IVerge},
-    core::{CoreManager, backup, proxy_control, proxy_control::SystemProxyStateUnknown},
-    process::AsyncHandler,
-    utils::{
-        dirs::{PathBufExec as _, app_home_dir, local_backup_dir, verge_path},
-        help,
+    config::{Config, profiles, restore::StagedBackup},
+    core::{
+        CoreManager, autostart, backup,
+        handle::Handle,
+        notify::{Refresh, announce},
+        validate::CoreConfigValidator,
     },
+    process::AsyncHandler,
+    utils::dirs::{PathBufExec as _, app_home_dir, local_backup_dir},
 };
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, ensure};
 use chrono::Utc;
-use clash_verge_logging::{Type, logging};
+use clash_verge_draft::DraftTransaction;
+use clash_verge_logging::{Type, logging, logging_error};
 use reqwest_dav::list_cmd::ListFile;
 use serde::Serialize;
 use smartstring::alias::String;
@@ -27,67 +30,54 @@ pub struct LocalBackupFile {
     pub content_length: u64,
 }
 
-/// Reloads restored configs into memory while preserving WebDAV credentials.
-async fn finalize_restored_verge_config(
-    webdav_url: Option<String>,
-    webdav_username: Option<String>,
-    webdav_password: Option<String>,
-) -> Result<()> {
-    // A broken restored `verge.yaml` is a restore failure, not a reason to load defaults.
-    let mut restored = help::read_yaml::<IVerge>(&verge_path()?).await?;
-    restored.webdav_url = webdav_url;
-    restored.webdav_username = webdav_username;
-    restored.webdav_password = webdav_password;
-    restored.save_file().await?;
+async fn restore_backup(stage: StagedBackup, source: PathBuf) -> Result<()> {
+    let mut stage = AsyncHandler::spawn_blocking(move || -> Result<_> {
+        stage.extract(&source)?;
+        Ok(stage)
+    })
+    .await??;
+    let mut restored = stage.read_config().await?;
+    let home = app_home_dir()?;
+    let _profile_write = profiles::PROFILE_WRITE_LOCK.lock().await;
+    let config_write = Config::lock_config_write().await;
+    let update = CoreManager::global().claim_config_update(&config_write)?;
+    let verge = Config::verge().await;
+    let clash = Config::clash().await;
+    let profiles = Config::profiles().await;
+    let runtime = Config::runtime().await;
+    let current = verge.data_arc();
+    stage.preserve_webdav(&mut restored.verge, &current).await?;
 
-    let restored_clash = IClashTemp::new().await;
-    let clash_draft = Config::clash().await;
-    clash_draft.edit_draft(|d| {
-        *d = restored_clash.clone();
-    });
-    clash_draft.apply();
+    let transaction = DraftTransaction::begin(vec![&verge, &clash])?;
+    let validation = DraftTransaction::begin(vec![&runtime])?;
+    verge.edit_draft(|draft| *draft = restored.verge);
+    clash.edit_draft(|draft| *draft = restored.clash);
+    Config::generate_from(&restored.profiles, Some(restored.dns), &stage.profile_dir()).await?;
+    let yaml = Config::runtime_config_yaml().await?;
+    let outcome = CoreConfigValidator::global()
+        .validate_config_outcome_with(&yaml)
+        .await?;
+    ensure!(outcome.is_valid(), "{outcome}");
 
-    let restored_profiles = IProfiles::new().await;
-    let profiles_draft = Config::profiles().await;
-    profiles_draft.edit_draft(|d| {
-        *d = restored_profiles.clone();
-    });
-    profiles_draft.apply();
-
-    let verge_draft = Config::verge().await;
-    {
-        // Hold the write lock so a concurrent patch cannot stage a draft the proxy write reads.
-        let _config_write = Config::lock_config_write().await;
-        verge_draft.edit_draft(|d| {
-            *d = restored.clone();
-        });
-        verge_draft.apply();
-
-        // Turn it off here; a failing core side effect below would otherwise skip this step.
-        if !restored.enable_system_proxy.unwrap_or_default() {
-            let result = async {
-                let _lifecycle = CoreManager::global().lifecycle_lock.lock().await;
-                proxy_control::apply().await?;
-                proxy_control::refresh_guard().await
-            }
-            .await;
-            if let Err(err) = result {
-                logging!(error, Type::Backup, "Failed to turn the system proxy off: {err:#}");
-                if SystemProxyStateUnknown::is_in(&err) {
-                    return Err(err);
-                }
-            }
-        }
+    // The backup dialog restarts the app on success. Keep the running core untouched until then.
+    validation.rollback();
+    profiles
+        .with_data_modify(|_| async {
+            ensure!(!Handle::global().is_exiting(), "Application is exiting");
+            stage.install(&home)?;
+            profiles::supersede_selected_activation();
+            Ok((restored.profiles, ()))
+        })
+        .await?;
+    transaction.commit();
+    if current.enable_auto_launch == Some(true) && verge.data_arc().enable_auto_launch != Some(true) {
+        logging_error!(Type::Setup, autostart::update_launch().await);
     }
-
-    // Run configuration side effects without rewriting the already-restored file.
-    if let Err(err) = super::patch_verge(&restored, true).await {
-        logging!(error, Type::Backup, "Failed to apply restored verge config: {err:#}");
-        // Propagate unknown proxy state; ordinary side-effect failures stay logged.
-        if SystemProxyStateUnknown::is_in(&err) {
-            return Err(err);
-        }
-    }
+    drop(update);
+    drop(config_write);
+    announce(Refresh::Profiles);
+    announce(Refresh::Clash);
+    announce(Refresh::Verge);
     Ok(())
 }
 
@@ -154,44 +144,10 @@ pub async fn delete_webdav_backup(filename: String) -> Result<()> {
 #[tracing::instrument(skip_all, level = "info", fields(filename = %filename))]
 pub async fn restore_webdav_backup(filename: String) -> Result<()> {
     validate_backup_filename(&filename)?;
-    let verge = Config::verge().await;
-    let verge_data = verge.latest_arc();
-    let webdav_url = verge_data.webdav_url.clone();
-    let webdav_username = verge_data.webdav_username.clone();
-    let webdav_password = verge_data.webdav_password.clone();
-
-    let tmp_dir = app_home_dir()
-        .map_err(|e| anyhow::anyhow!("Failed to get app home dir: {e}"))?
-        .join("backup_tmp");
-    fs::create_dir_all(&tmp_dir).await?;
-    let backup_storage_path = tmp_dir.join(filename.as_str());
-    let name = filename.to_string();
-    backup::WebDavClient::global()
-        .download(filename, backup_storage_path.clone())
-        .await
-        .map_err(|err| {
-            logging!(
-                error,
-                Type::Backup,
-                "Failed to download WebDAV backup file {name}: {err:#}"
-            );
-            err
-        })?;
-
-    let home_dir = app_home_dir()?;
-    let value = backup_storage_path.clone();
-    let _profile_write = crate::config::profiles::PROFILE_WRITE_LOCK.lock().await;
-    let extract_res = AsyncHandler::spawn_blocking(move || -> Result<()> {
-        let file = std::fs::File::open(&value)?;
-        let mut zip = zip::ZipArchive::new(file)?;
-        zip.extract(&home_dir)?;
-        Ok(())
-    })
-    .await;
-
-    let _ = backup_storage_path.remove_if_exists().await;
-    extract_res??;
-    finalize_restored_verge_config(webdav_url, webdav_username, webdav_password).await
+    let stage = StagedBackup::new(&app_home_dir()?)?;
+    let path = stage.download_path();
+    backup::WebDavClient::global().download(filename, path.clone()).await?;
+    restore_backup(stage, path).await
 }
 
 pub async fn create_local_backup() -> Result<()> {
@@ -354,33 +310,8 @@ pub async fn delete_local_backup(filename: String) -> Result<()> {
 #[tracing::instrument(skip_all, level = "info", fields(filename = %filename))]
 pub async fn restore_local_backup(filename: String) -> Result<()> {
     validate_backup_filename(&filename)?;
-    let backup_dir = local_backup_dir()?;
-    let target_path = backup_dir.join(filename.as_str());
-    if !target_path.exists() {
-        return Err(anyhow!("Backup file not found: {}", filename));
-    }
-
-    let (webdav_url, webdav_username, webdav_password) = {
-        let verge = Config::verge().await;
-        let verge = verge.latest_arc();
-        (
-            verge.webdav_url.clone(),
-            verge.webdav_username.clone(),
-            verge.webdav_password.clone(),
-        )
-    };
-
-    let home_dir = app_home_dir()?;
-    let _profile_write = crate::config::profiles::PROFILE_WRITE_LOCK.lock().await;
-    AsyncHandler::spawn_blocking(move || -> Result<()> {
-        let file = std::fs::File::open(&target_path)?;
-        let mut zip = zip::ZipArchive::new(file)?;
-        zip.extract(&home_dir)?;
-        Ok(())
-    })
-    .await??;
-    finalize_restored_verge_config(webdav_url, webdav_username, webdav_password).await?;
-    Ok(())
+    let source = local_backup_dir()?.join(filename.as_str());
+    restore_backup(StagedBackup::new(&app_home_dir()?)?, source).await
 }
 
 #[tracing::instrument(skip_all, level = "info", fields(filename = %filename, destination = %destination))]

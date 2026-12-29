@@ -673,6 +673,8 @@
       "clashService": {
         "installFailed": "安装服务失败",
         "uninstallFailed": "卸载服务失败",
+        "uninstallRestored": "服务卸载未完成，已恢复原来的内核和代理设置。",
+        "uninstallRestoreFailed": "服务卸载未完成，原有设置未能完全恢复。请检查内核、系统代理和 TUN 状态。",
         "reinstallFailed": "重新安装服务失败",
         "repairFailed": "修复服务失败",
         "sidecarFailed": "继续使用 Sidecar 失败",

@@ -1,6 +1,8 @@
 mod config;
 pub(crate) use config::ConfigUpdateGuard;
 mod lifecycle;
+#[cfg(windows)]
+pub(crate) use lifecycle::UninstallRecovery;
 mod state;
 
 use anyhow::Result;

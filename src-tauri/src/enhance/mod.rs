@@ -28,6 +28,7 @@ use parking_lot::Mutex;
 use serde_yaml_ng::{Mapping, Value};
 use smartstring::alias::String;
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use tokio::fs;
 
 type ResultLog = Vec<(String, String)>;
@@ -98,9 +99,15 @@ impl Default for ProfileItems {
     }
 }
 
-async fn chain_item_or_default(item: Option<&PrfItem>, default_item: impl FnOnce() -> ChainItem) -> ChainItem {
+async fn chain_item_or_default(
+    directory: &Path,
+    item: Option<&PrfItem>,
+    default_item: impl FnOnce() -> ChainItem,
+) -> ChainItem {
     if let Some(item) = item {
-        <Option<ChainItem>>::from_async(item).await.unwrap_or_else(default_item)
+        <Option<ChainItem>>::from_async(item, directory)
+            .await
+            .unwrap_or_else(default_item)
     } else {
         default_item()
     }
@@ -164,14 +171,14 @@ async fn get_config_values(profile_uid: &str) -> ConfigValues {
 }
 
 #[allow(clippy::cognitive_complexity)]
-async fn collect_profile_items(profiles: &IProfiles) -> Result<ProfileItems> {
+async fn collect_profile_items(profiles: &IProfiles, directory: &Path) -> Result<ProfileItems> {
     let current_profile_uid = match profiles.current.clone() {
         Some(uid) => uid,
         None => return Ok(ProfileItems::default()),
     };
 
     let current = profiles
-        .current_mapping()
+        .current_mapping_in(directory)
         .await
         .with_context(|| format!("failed to read current profile \"{current_profile_uid}\""))?;
 
@@ -203,31 +210,39 @@ async fn collect_profile_items(profiles: &IProfiles) -> Result<ProfileItems> {
     let name = current_item.name.clone().unwrap_or_default();
 
     let (merge_item, script_item, rules_item, proxies_item, groups_item, global_merge, global_script) = tokio::join!(
-        chain_item_or_default(merge_uid.as_deref().and_then(|uid| profiles.get_item(uid).ok()), || ChainItem {
-            uid: "".into(),
-            data: ChainType::Merge(Mapping::new()),
-        },),
-        chain_item_or_default(script_uid.as_deref().and_then(|uid| profiles.get_item(uid).ok()), || ChainItem {
-            uid: "".into(),
-            data: ChainType::Script(tmpl::ITEM_SCRIPT.into()),
-        },),
-        chain_item_or_default(profiles.get_item(&rules_uid).ok(), || ChainItem {
+        chain_item_or_default(
+            directory,
+            merge_uid.as_deref().and_then(|uid| profiles.get_item(uid).ok()),
+            || ChainItem {
+                uid: "".into(),
+                data: ChainType::Merge(Mapping::new()),
+            },
+        ),
+        chain_item_or_default(
+            directory,
+            script_uid.as_deref().and_then(|uid| profiles.get_item(uid).ok()),
+            || ChainItem {
+                uid: "".into(),
+                data: ChainType::Script(tmpl::ITEM_SCRIPT.into()),
+            },
+        ),
+        chain_item_or_default(directory, profiles.get_item(&rules_uid).ok(), || ChainItem {
             uid: "".into(),
             data: ChainType::Rules(SeqMap::default()),
         },),
-        chain_item_or_default(profiles.get_item(&proxies_uid).ok(), || ChainItem {
+        chain_item_or_default(directory, profiles.get_item(&proxies_uid).ok(), || ChainItem {
             uid: "".into(),
             data: ChainType::Proxies(SeqMap::default()),
         },),
-        chain_item_or_default(profiles.get_item(&groups_uid).ok(), || ChainItem {
+        chain_item_or_default(directory, profiles.get_item(&groups_uid).ok(), || ChainItem {
             uid: "".into(),
             data: ChainType::Groups(SeqMap::default()),
         },),
-        chain_item_or_default(profiles.get_item("Merge").ok(), || ChainItem {
+        chain_item_or_default(directory, profiles.get_item("Merge").ok(), || ChainItem {
             uid: "Merge".into(),
             data: ChainType::Merge(Mapping::new()),
         },),
-        chain_item_or_default(profiles.get_item("Script").ok(), || ChainItem {
+        chain_item_or_default(directory, profiles.get_item("Script").ok(), || ChainItem {
             uid: "Script".into(),
             data: ChainType::Script(tmpl::ITEM_SCRIPT.into()),
         },),
@@ -887,6 +902,7 @@ async fn apply_dns_settings(config: Mapping, enabled: bool, candidate: Option<Ma
 pub async fn enhance(
     profiles: &IProfiles,
     dns_candidate: Option<Mapping>,
+    profile_dir: &Path,
 ) -> Result<(Mapping, HashSet<String>, HashMap<String, ResultLog>, DnsOverrideState)> {
     let profile_uid = profiles.current.as_deref().unwrap_or_default();
     let cfg_vals = get_config_values(profile_uid).await;
@@ -906,7 +922,7 @@ pub async fn enhance(
         tproxy_enabled,
     } = cfg_vals;
 
-    let profile = collect_profile_items(profiles).await?;
+    let profile = collect_profile_items(profiles, profile_dir).await?;
     let dns_override = DnsOverrideState::new(
         profile_uid,
         dns_override_source(profile_uid, &profile.config)?,

@@ -617,6 +617,22 @@ export type IpAddress = {
   ip: string
 }
 
+export type Ipv6Comparison =
+  | { status: 'same' }
+  | { status: 'different'; direct_ipv6: string }
+  | {
+      status: 'unknown'
+      direct_error: Ipv6ProbeError | null
+      proxy_error: Ipv6ProbeError | null
+    }
+
+export type Ipv6ProbeError =
+  | 'timeout'
+  | 'network'
+  | 'http'
+  | 'invalid_response'
+  | 'no_ipv6'
+
 export type JsonValue =
   | null
   | boolean
@@ -654,8 +670,7 @@ export type NetworkDiagnostics = {
   isp: string | null
   asn: string | null
   ipv6_enabled_in_clash: boolean
-  ipv6_direct_exposed: boolean
-  direct_ipv6: string | null
+  ipv6: Ipv6Comparison
   tun_enabled: boolean
   dns_enhanced_mode: string | null
   ai_checks: AiServiceCheck[]
@@ -700,6 +715,7 @@ export type NoticeStatus =
   | 'update_failed_even_with_clash'
   | 'reactivate_profiles::error'
   | 'update_failed'
+  | 'profile_update_retained'
   | 'config_validate::boot_error'
   | 'config_validate::error'
   | 'config_validate::process_terminated'

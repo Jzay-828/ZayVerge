@@ -673,6 +673,8 @@
       "clashService": {
         "installFailed": "Failed to install the service",
         "uninstallFailed": "Failed to uninstall the service",
+        "uninstallRestored": "Service removal failed. The previous core and proxy settings were restored.",
+        "uninstallRestoreFailed": "Service removal failed. The previous settings could not be fully restored. Check the core, system proxy and TUN status.",
         "reinstallFailed": "Failed to reinstall the service",
         "repairFailed": "Failed to repair the service",
         "sidecarFailed": "Failed to continue with Sidecar",

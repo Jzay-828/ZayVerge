@@ -2,7 +2,10 @@ pub use clash_verge_media_unlock::UnlockItem;
 use chrono::Local;
 use reqwest::{Client, Proxy, redirect::Policy};
 use serde_json::Value;
-use std::time::{Duration, Instant};
+use std::{
+    net::{IpAddr, Ipv6Addr},
+    time::{Duration, Instant},
+};
 use tauri::{command, ipc::Channel};
 
 const UNSUPPORTED_AI_REGIONS: &[&str] = &["CN", "HK", "MO", "RU", "BY", "KP", "IR", "SY", "CU", "AF"];
@@ -20,6 +23,30 @@ pub struct AiServiceCheck {
 }
 
 #[derive(Debug, Clone, serde::Serialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum Ipv6ProbeError {
+    Timeout,
+    Network,
+    Http,
+    InvalidResponse,
+    NoIpv6,
+}
+
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum Ipv6Comparison {
+    Same,
+    Different {
+        #[specta(type = std::string::String)]
+        direct_ipv6: String,
+    },
+    Unknown {
+        direct_error: Option<Ipv6ProbeError>,
+        proxy_error: Option<Ipv6ProbeError>,
+    },
+}
+
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct NetworkDiagnostics {
     pub exit_ip: Option<String>,
     pub country: Option<String>,
@@ -28,8 +55,7 @@ pub struct NetworkDiagnostics {
     pub isp: Option<String>,
     pub asn: Option<String>,
     pub ipv6_enabled_in_clash: bool,
-    pub ipv6_direct_exposed: bool,
-    pub direct_ipv6: Option<String>,
+    pub ipv6: Ipv6Comparison,
     pub tun_enabled: bool,
     pub dns_enhanced_mode: Option<String>,
     pub ai_checks: Vec<AiServiceCheck>,
@@ -120,14 +146,20 @@ struct ExitIpSnapshot {
     asn: Option<String>,
 }
 
+fn response_ip(json: &Value) -> Option<IpAddr> {
+    Some(json.get("ip")?.as_str()?.trim().parse::<IpAddr>().ok()?.to_canonical())
+}
+
 async fn probe_exit_ip(client: &Client) -> ExitIpSnapshot {
     if let Ok(resp) = client.get("https://ipwho.is/").send().await
+        && resp.status().is_success()
         && let Ok(json) = resp.json::<Value>().await
         && json.get("success").and_then(Value::as_bool).unwrap_or(false)
+        && let Some(ip) = response_ip(&json)
     {
         let conn = json.get("connection");
         return ExitIpSnapshot {
-            ip: json.get("ip").and_then(Value::as_str).map(ToOwned::to_owned),
+            ip: Some(ip.to_string()),
             country: json.get("country").and_then(Value::as_str).map(ToOwned::to_owned),
             country_code: json.get("country_code").and_then(Value::as_str).map(ToOwned::to_owned),
             city: json.get("city").and_then(Value::as_str).map(ToOwned::to_owned),
@@ -145,11 +177,12 @@ async fn probe_exit_ip(client: &Client) -> ExitIpSnapshot {
     }
 
     if let Ok(resp) = client.get("https://api.ip.sb/geoip").send().await
+        && resp.status().is_success()
         && let Ok(json) = resp.json::<Value>().await
-        && json.get("ip").and_then(Value::as_str).is_some()
+        && let Some(ip) = response_ip(&json)
     {
         return ExitIpSnapshot {
-            ip: json.get("ip").and_then(Value::as_str).map(ToOwned::to_owned),
+            ip: Some(ip.to_string()),
             country: json.get("country").and_then(Value::as_str).map(ToOwned::to_owned),
             country_code: json.get("country_code").and_then(Value::as_str).map(ToOwned::to_owned),
             city: json.get("city").and_then(Value::as_str).map(ToOwned::to_owned),
@@ -172,32 +205,57 @@ async fn probe_exit_ip(client: &Client) -> ExitIpSnapshot {
     }
 }
 
-async fn probe_direct_ipv6() -> Option<String> {
+impl From<reqwest::Error> for Ipv6ProbeError {
+    fn from(error: reqwest::Error) -> Self {
+        if error.is_timeout() {
+            Self::Timeout
+        } else if error.is_status() {
+            Self::Http
+        } else if error.is_decode() {
+            Self::InvalidResponse
+        } else {
+            Self::Network
+        }
+    }
+}
+
+async fn probe_direct_ipv6() -> Result<Ipv6Addr, Ipv6ProbeError> {
     let direct_client = Client::builder()
         .use_rustls_tls()
         .no_proxy()
         .connect_timeout(Duration::from_secs(2))
-        .timeout(Duration::from_secs(3))
-        .build()
-        .ok()?;
-
-    let resp = direct_client.get("https://api6.ipify.org?format=json").send().await.ok()?;
-    let json = resp.json::<Value>().await.ok()?;
-    let ip = json.get("ip").and_then(Value::as_str)?.trim().to_owned();
-    if ip.contains(':') { Some(ip) } else { None }
+        .build()?;
+    probe_ipv6(&direct_client).await
 }
 
-async fn probe_proxy_ipv6(client: &Client) -> Option<String> {
-    let resp = tokio::time::timeout(
-        Duration::from_secs(3),
-        client.get("https://api6.ipify.org?format=json").send(),
-    )
-    .await
-    .ok()?
-    .ok()?;
-    let json = resp.json::<Value>().await.ok()?;
-    let ip = json.get("ip").and_then(Value::as_str)?.trim().to_owned();
-    if ip.contains(':') { Some(ip) } else { None }
+async fn probe_ipv6(client: &Client) -> Result<Ipv6Addr, Ipv6ProbeError> {
+    let json = client
+        .get("https://api6.ipify.org?format=json")
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    match response_ip(&json) {
+        Some(IpAddr::V6(ip)) => Ok(ip),
+        Some(IpAddr::V4(_)) => Err(Ipv6ProbeError::NoIpv6),
+        None => Err(Ipv6ProbeError::InvalidResponse),
+    }
+}
+
+fn compare_ipv6(direct: Result<Ipv6Addr, Ipv6ProbeError>, proxy: Result<Ipv6Addr, Ipv6ProbeError>) -> Ipv6Comparison {
+    // A no-proxy request can still traverse TUN, so only compare the two observed addresses.
+    match (direct, proxy) {
+        (Ok(direct), Ok(proxy)) if direct == proxy => Ipv6Comparison::Same,
+        (Ok(direct), Ok(_)) => Ipv6Comparison::Different {
+            direct_ipv6: direct.to_string(),
+        },
+        (direct, proxy) => Ipv6Comparison::Unknown {
+            direct_error: direct.err(),
+            proxy_error: proxy.err(),
+        },
+    }
 }
 
 async fn check_claude(client: &Client) -> AiServiceCheck {
@@ -474,21 +532,12 @@ pub async fn check_network_diagnostics() -> Result<NetworkDiagnostics, String> {
     let (exit_ip, direct_ipv6, proxy_ipv6, claude, openai, gemini, github) = tokio::join!(
         probe_exit_ip(&client),
         probe_direct_ipv6(),
-        probe_proxy_ipv6(&client),
+        probe_ipv6(&client),
         check_claude(&client),
         check_openai(&client),
         check_gemini(&client),
         check_github(&client),
     );
-
-    // When TUN is enabled and Clash IPv6 is enabled, `.no_proxy()` still goes through TUN.
-    // Only treat IPv6 as a direct leak when the direct probe returned an IPv6 that does NOT
-    // match the proxied IPv6 exit (or when Clash IPv6 is disabled in TUN yet direct IPv6 escapes).
-    let ipv6_direct_exposed = match (&direct_ipv6, &proxy_ipv6) {
-        (Some(direct), Some(proxied)) if tun_enabled && direct == proxied => false,
-        (Some(_), _) => true,
-        (None, _) => false,
-    };
 
     Ok(NetworkDiagnostics {
         exit_ip: exit_ip.ip,
@@ -498,12 +547,11 @@ pub async fn check_network_diagnostics() -> Result<NetworkDiagnostics, String> {
         isp: exit_ip.isp,
         asn: exit_ip.asn,
         ipv6_enabled_in_clash,
-        ipv6_direct_exposed,
-        direct_ipv6: if ipv6_direct_exposed { direct_ipv6 } else { None },
+        ipv6: compare_ipv6(direct_ipv6, proxy_ipv6),
         tun_enabled,
         dns_enhanced_mode,
         ai_checks: vec![claude, openai, gemini, github],
-        check_time: Local::now().format("%H:%M:%S").to_string(),
+        check_time: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
     })
 }
 
@@ -555,4 +603,34 @@ pub async fn check_media_unlock(on_complete: Channel<UnlockItem>) -> Result<Vec<
 pub async fn check_media_unlock_item(name: String) -> Result<UnlockItem, String> {
     let client = create_client().await?;
     clash_verge_media_unlock::check_media_unlock_item(&client, &name).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Ipv6Addr, Ipv6Comparison, Ipv6ProbeError, compare_ipv6};
+
+    #[test]
+    fn ipv6_comparison_requires_two_successful_probes() {
+        let ip = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
+        let other = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 2);
+        assert!(matches!(compare_ipv6(Ok(ip), Ok(ip)), Ipv6Comparison::Same));
+        assert!(matches!(
+            compare_ipv6(Ok(ip), Ok(other)),
+            Ipv6Comparison::Different { .. }
+        ));
+        assert!(matches!(
+            compare_ipv6(Err(Ipv6ProbeError::Timeout), Ok(ip)),
+            Ipv6Comparison::Unknown {
+                direct_error: Some(Ipv6ProbeError::Timeout),
+                proxy_error: None,
+            }
+        ));
+        assert!(matches!(
+            compare_ipv6(Ok(ip), Err(Ipv6ProbeError::InvalidResponse)),
+            Ipv6Comparison::Unknown {
+                direct_error: None,
+                proxy_error: Some(Ipv6ProbeError::InvalidResponse),
+            }
+        ));
+    }
 }

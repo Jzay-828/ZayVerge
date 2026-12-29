@@ -36,6 +36,10 @@ pub async fn read_mapping(path: &Path) -> Result<Mapping> {
         .with_context(|| format!("failed to read the file \"{}\"", path.display()))?;
     let yaml_str =
         String::from_utf8(bytes).with_context(|| format!("failed to read the file \"{}\"", path.display()))?;
+    parse_mapping_content(yaml_str, path).await
+}
+
+pub(crate) async fn parse_mapping_content(yaml_str: String, path: &Path) -> Result<Mapping> {
     let label = path.to_path_buf();
 
     // Parsing a multi-megabyte profile is pure CPU; keep it off the async worker.

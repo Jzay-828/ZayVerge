@@ -52,42 +52,54 @@
         "checkupAll": "一键体检",
         "showDetails": "技术详情",
         "hideDetails": "收起详情",
-        "disableIpv6": "关闭 IPv6"
+        "disableIpv6": "关闭代理 IPv6"
       },
       "empty": "暂无解锁测试项目",
       "messages": {
         "detectionFailedWithName": "{{name}} 检测失败",
         "detectionTimeout": "检测超时或失败",
-        "ipv6Disabled": "已关闭代理 IPv6，建议重新体检确认"
+        "ipv6Disabled": "已关闭代理 IPv6，正在重新检测"
       },
       "title": "网络体检",
       "sections": {
-        "ai": "AI 平台可用性",
+        "ai": "AI 平台连通性",
         "media": "流媒体解锁"
       },
       "summary": {
-        "idleTitle": "点击右上角「一键体检」，同时检查出口环境、AI 可用性与流媒体解锁",
-        "runningTitle": "正在检测当前节点出口、防泄漏状态与 AI / 流媒体可用性...",
-        "healthyTitle": "当前网络环境良好",
-        "attentionTitle": "检测到 IPv6 直连可能暴露真实位置",
-        "aiReady": "AI 可用 {{ok}}/{{total}}",
-        "leakClean": "无 IPv6 泄漏",
-        "leakRisk": "存在 IPv6 直连暴露",
+        "idleTitle": "点击右上角「一键体检」，检查出口、IPv6 地址、AI 平台连通性与流媒体解锁",
+        "runningTitle": "正在检测出口、IPv6 地址与 AI 平台连通性…",
+        "checkedAt": "上次网络检测 · {{time}}",
+        "aiReady": "AI 探测通过 {{ok}}/{{total}}",
+        "ipv6Same": "IPv6 地址未见差异",
+        "ipv6Different": "IPv6 地址不同",
+        "ipv6Unknown": "IPv6 未能判断",
+        "directProbe": "未指定代理时{{reason}}",
+        "proxyProbe": "指定代理时{{reason}}",
+        "probeTimeout": "探测超时",
+        "probeNetwork": "网络请求失败",
+        "probeHttp": "探测服务返回 HTTP 错误",
+        "probeInvalid": "无法解析探测结果",
+        "probeNoIpv6": "未返回 IPv6 地址",
         "exitUnknown": "出口待检测",
+        "exitFailed": "出口 IP 查询失败",
+        "exitReady": "已获取出口 IP",
+        "exitLocation": "出口 {{location}}",
         "detailsExitIp": "出口 IP",
         "detailsIsp": "运营商 / ASN",
-        "detailsIpv6": "IPv6 暴露检测",
-        "detailsIpv6Clean": "未检测到直连 IPv6 暴露",
+        "detailsIpv6": "代理 IPv6",
+        "detailsDirectIpv6": "未指定代理时的 IPv6 地址",
+        "detailsComparison": "检测会比较指定代理和未指定代理时的 IPv6 地址。两次请求都可能经过 TUN。",
         "detailsDns": "DNS 模式",
         "detailsTun": "TUN 虚拟网卡",
         "enabled": "已开启",
         "disabled": "未开启"
       },
       "aiStatus": {
-        "Available": "可用",
+        "Available": "探测通过",
         "Blocked": "地区受限",
-        "Risky": "可能受限",
+        "Risky": "结果存疑",
         "Failed": "连接失败",
+        "TraceFailed": "出口地区未识别",
         "Pending": "待检测"
       }
     }

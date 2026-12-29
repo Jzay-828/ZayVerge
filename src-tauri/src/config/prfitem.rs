@@ -1,10 +1,7 @@
-use crate::{
-    config::profiles,
-    utils::{
-        dirs, help,
-        network::{NetworkManager, ProxyType},
-        tmpl,
-    },
+use crate::utils::{
+    dirs, help,
+    network::{NetworkManager, ProxyType},
+    tmpl,
 };
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -155,7 +152,7 @@ impl PrfOption {
 
 impl PrfItem {
     /// Builds an item from a partial value that must include `itype`.
-    pub(super) async fn from(item: &Self, file_data: Option<String>) -> Result<Self> {
+    pub(crate) async fn from(item: &Self, file_data: Option<String>) -> Result<Self> {
         let itype = item
             .itype
             .as_ref()
@@ -175,54 +172,16 @@ impl PrfItem {
                 let name = item.name.clone().unwrap_or_else(|| "Local File".into());
                 let desc = item.desc.clone().unwrap_or_else(|| "".into());
                 let option = item.option.as_ref();
-                Self::from_local(name, desc, file_data, option).await
+                Ok(Self::from_local(name, desc, file_data, option))
             }
             typ => bail!("invalid profile item type \"{typ}\""),
         }
     }
 
-    async fn from_local(
-        name: String,
-        desc: String,
-        file_data: Option<String>,
-        option: Option<&PrfOption>,
-    ) -> Result<Self> {
+    fn from_local(name: String, desc: String, file_data: Option<String>, option: Option<&PrfOption>) -> Self {
         let uid = help::get_uid("L").into();
         let file = format!("{uid}.yaml").into();
-        let opt_ref = option.as_ref();
-        let update_interval = opt_ref.and_then(|o| o.update_interval);
-        let mut merge = opt_ref.and_then(|o| o.merge.clone());
-        let mut script = opt_ref.and_then(|o| o.script.clone());
-        let mut rules = opt_ref.and_then(|o| o.rules.clone());
-        let mut proxies = opt_ref.and_then(|o| o.proxies.clone());
-        let mut groups = opt_ref.and_then(|o| o.groups.clone());
-
-        if merge.is_none() {
-            let merge_item = &mut Self::from_merge(None);
-            profiles::profiles_append_item_safe(merge_item).await?;
-            merge = merge_item.uid.clone();
-        }
-        if script.is_none() {
-            let script_item = &mut Self::from_script(None);
-            profiles::profiles_append_item_safe(script_item).await?;
-            script = script_item.uid.clone();
-        }
-        if rules.is_none() {
-            let rules_item = &mut Self::from_rules();
-            profiles::profiles_append_item_safe(rules_item).await?;
-            rules = rules_item.uid.clone();
-        }
-        if proxies.is_none() {
-            let proxies_item = &mut Self::from_proxies();
-            profiles::profiles_append_item_safe(proxies_item).await?;
-            proxies = proxies_item.uid.clone();
-        }
-        if groups.is_none() {
-            let groups_item = &mut Self::from_groups();
-            profiles::profiles_append_item_safe(groups_item).await?;
-            groups = groups_item.uid.clone();
-        }
-        Ok(Self {
+        Self {
             uid: Some(uid),
             itype: Some("local".into()),
             name: Some(name),
@@ -232,18 +191,18 @@ impl PrfItem {
             selected: None,
             extra: None,
             option: Some(PrfOption {
-                update_interval,
-                merge,
-                script,
-                rules,
-                proxies,
-                groups,
+                update_interval: option.and_then(|o| o.update_interval),
+                merge: option.and_then(|o| o.merge.clone()),
+                script: option.and_then(|o| o.script.clone()),
+                rules: option.and_then(|o| o.rules.clone()),
+                proxies: option.and_then(|o| o.proxies.clone()),
+                groups: option.and_then(|o| o.groups.clone()),
                 ..PrfOption::default()
             }),
             home: None,
             updated: Some(chrono::Local::now().timestamp() as usize),
             file_data: Some(file_data.unwrap_or_else(|| tmpl::ITEM_LOCAL.into())),
-        })
+        }
     }
 
     pub(crate) async fn from_url(
@@ -259,11 +218,6 @@ impl PrfItem {
         let user_agent = option.and_then(|o| o.user_agent.clone());
         let update_interval = option.and_then(|o| o.update_interval);
         let timeout = option.and_then(|o| o.timeout_seconds).unwrap_or(20);
-        let mut merge = option.and_then(|o| o.merge.clone());
-        let mut script = option.and_then(|o| o.script.clone());
-        let mut rules = option.and_then(|o| o.rules.clone());
-        let mut proxies = option.and_then(|o| o.proxies.clone());
-        let mut groups = option.and_then(|o| o.groups.clone());
 
         let proxy_type = if self_proxy {
             ProxyType::Localhost
@@ -375,32 +329,6 @@ impl PrfItem {
             bail!("profile does not contain `proxies` or `proxy-providers`");
         }
 
-        if merge.is_none() {
-            let merge_item = &mut Self::from_merge(None);
-            profiles::profiles_append_item_safe(merge_item).await?;
-            merge = merge_item.uid.clone();
-        }
-        if script.is_none() {
-            let script_item = &mut Self::from_script(None);
-            profiles::profiles_append_item_safe(script_item).await?;
-            script = script_item.uid.clone();
-        }
-        if rules.is_none() {
-            let rules_item = &mut Self::from_rules();
-            profiles::profiles_append_item_safe(rules_item).await?;
-            rules = rules_item.uid.clone();
-        }
-        if proxies.is_none() {
-            let proxies_item = &mut Self::from_proxies();
-            profiles::profiles_append_item_safe(proxies_item).await?;
-            proxies = proxies_item.uid.clone();
-        }
-        if groups.is_none() {
-            let groups_item = &mut Self::from_groups();
-            profiles::profiles_append_item_safe(groups_item).await?;
-            groups = groups_item.uid.clone();
-        }
-
         Ok(Self {
             uid: Some(uid),
             itype: Some("remote".into()),
@@ -417,17 +345,38 @@ impl PrfItem {
                 danger_accept_invalid_certs: option.and_then(|o| o.danger_accept_invalid_certs),
                 timeout_seconds: option.and_then(|o| o.timeout_seconds),
                 update_interval,
-                merge,
-                script,
-                rules,
-                proxies,
-                groups,
+                merge: option.and_then(|o| o.merge.clone()),
+                script: option.and_then(|o| o.script.clone()),
+                rules: option.and_then(|o| o.rules.clone()),
+                proxies: option.and_then(|o| o.proxies.clone()),
+                groups: option.and_then(|o| o.groups.clone()),
                 allow_auto_update,
             }),
             home,
             updated: Some(chrono::Local::now().timestamp() as usize),
             file_data: Some(data.into()),
         })
+    }
+
+    pub(super) fn prepare_enhancements(&mut self) -> Vec<Self> {
+        let mut items = Vec::new();
+        if !matches!(self.itype.as_deref(), Some("local" | "remote")) {
+            return items;
+        }
+        let option = self.option.get_or_insert_default();
+        let mut add = |uid: &mut Option<String>, build: fn() -> Self| {
+            if uid.is_none() {
+                let item = build();
+                *uid = item.uid.clone();
+                items.push(item);
+            }
+        };
+        add(&mut option.merge, || Self::from_merge(None));
+        add(&mut option.script, || Self::from_script(None));
+        add(&mut option.rules, Self::from_rules);
+        add(&mut option.proxies, Self::from_proxies);
+        add(&mut option.groups, Self::from_groups);
+        items
     }
 
     pub(super) fn from_merge(uid: Option<String>) -> Self {

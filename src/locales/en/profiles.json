@@ -37,7 +37,8 @@
         "readFailed": "Failed to read profile",
         "reorderFailed": "Failed to reorder profiles",
         "switchFailed": "Failed to switch profile",
-        "updateFailed": "Failed to update profile"
+        "updateFailed": "Failed to update profile",
+        "updateRetained": "Profile update failed. The previous version was kept."
       },
       "notifications": {
         "importRetry": "Import failed, retrying with Clash proxy...",

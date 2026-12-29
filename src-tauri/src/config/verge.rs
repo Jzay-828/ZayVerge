@@ -353,7 +353,7 @@ impl IVerge {
             .replace("%mixed-port%", &mixed_port.to_string())
     }
 
-    fn restore_pac_template(&mut self) {
+    pub(super) fn restore_pac_template(&mut self) {
         if self.pac_template_migrated {
             return;
         }

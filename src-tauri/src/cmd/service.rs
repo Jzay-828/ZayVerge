@@ -93,7 +93,18 @@ pub async fn uninstall_service() -> CmdResult {
     CoreManager::global()
         .uninstall_service_and_start_sidecar()
         .await
-        .map_err(|error| proxy_aware_coded_error(&error, "SERVICE_UNINSTALL_FAILED"))
+        .map_err(|error| {
+            #[cfg(windows)]
+            if let Some(recovery) = error.downcast_ref::<crate::core::manager::UninstallRecovery>() {
+                use crate::core::manager::UninstallRecovery;
+                let code = match recovery {
+                    UninstallRecovery::Restored => "SERVICE_UNINSTALL_RESTORED",
+                    UninstallRecovery::Failed => "SERVICE_UNINSTALL_RESTORE_FAILED",
+                };
+                return super::coded_error(code, format_args!("{error:#}"));
+            }
+            proxy_aware_coded_error(&error, "SERVICE_UNINSTALL_FAILED")
+        })
 }
 
 #[tauri::command]

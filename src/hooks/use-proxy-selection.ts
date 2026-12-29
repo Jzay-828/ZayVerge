@@ -50,8 +50,8 @@ export const useProxySelection = (options: ProxySelectionOptions = {}) => {
   const recordSelection = useRecordSelection()
   const forgetSelection = useForgetSelection()
   const { verge } = useVerge()
-  const pendingRequestRef = useRef<ProxyChangeRequest | null>(null)
-  const isProcessingRef = useRef(false)
+  const pendingRequestsRef = useRef(new Map<string, ProxyChangeRequest>())
+  const processingGroupsRef = useRef(new Set<string>())
 
   const { onSuccess, onError, enableConnectionCleanup = true } = options
 
@@ -120,23 +120,27 @@ export const useProxySelection = (options: ProxySelectionOptions = {}) => {
     ],
   )
 
-  const flushChangeQueue = useCallback(async () => {
-    if (isProcessingRef.current) return
-    isProcessingRef.current = true
+  const flushChangeQueue = useCallback(
+    async (groupName: string) => {
+      const processing = processingGroupsRef.current
+      const pending = pendingRequestsRef.current
+      if (processing.has(groupName)) return
+      processing.add(groupName)
 
-    try {
-      while (pendingRequestRef.current) {
-        const request = pendingRequestRef.current
-        pendingRequestRef.current = null
-        await executeChange(request)
+      try {
+        let request = pending.get(groupName)
+        while (request) {
+          pending.delete(groupName)
+          await executeChange(request)
+          request = pending.get(groupName)
+        }
+      } finally {
+        processing.delete(groupName)
+        if (pending.has(groupName)) void flushChangeQueue(groupName)
       }
-    } finally {
-      isProcessingRef.current = false
-      if (pendingRequestRef.current) {
-        void flushChangeQueue()
-      }
-    }
-  }, [executeChange])
+    },
+    [executeChange],
+  )
 
   const changeProxy = useCallback(
     (
@@ -145,13 +149,13 @@ export const useProxySelection = (options: ProxySelectionOptions = {}) => {
       previousProxy?: string,
       fixed?: string,
     ) => {
-      pendingRequestRef.current = {
+      pendingRequestsRef.current.set(groupName, {
         groupName,
         proxyName,
         previousProxy,
         fixed,
-      }
-      void flushChangeQueue()
+      })
+      void flushChangeQueue(groupName)
     },
     [flushChangeQueue],
   )

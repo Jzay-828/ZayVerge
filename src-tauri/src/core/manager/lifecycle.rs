@@ -309,11 +309,48 @@ where
     restore_proxy().await
 }
 
+enum UninstallFailure {
+    Service(anyhow::Error),
+    Sidecar(anyhow::Error),
+}
+
+#[cfg(windows)]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum UninstallRecovery {
+    Restored,
+    Failed,
+}
+
+#[cfg(windows)]
+impl std::fmt::Display for UninstallRecovery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Restored => "service uninstall failed, previous core and proxy settings restored",
+            Self::Failed => "service uninstall failed and the previous runtime could not be fully restored",
+        })
+    }
+}
+
+#[cfg(windows)]
+async fn recover_failed_uninstall<F: std::future::Future<Output = Result<()>>>(
+    previous: RunningMode,
+    error: anyhow::Error,
+    restore: impl FnOnce(RunningMode) -> F,
+) -> anyhow::Error {
+    if previous == RunningMode::NotRunning {
+        return error;
+    }
+    match restore(previous).await {
+        Ok(()) => error.context(UninstallRecovery::Restored),
+        Err(recovery) => proxy_control::rollback_failure(error, recovery).context(UninstallRecovery::Failed),
+    }
+}
+
 async fn run_uninstall_transition<Uninstall, UninstallFuture, Prepare, PrepareFuture, Start, StartFuture>(
     uninstall: Uninstall,
     prepare_sidecar: Prepare,
     start_sidecar: Start,
-) -> Result<()>
+) -> Result<(), UninstallFailure>
 where
     Uninstall: FnOnce() -> UninstallFuture,
     UninstallFuture: std::future::Future<Output = Result<()>>,
@@ -322,9 +359,9 @@ where
     Start: FnOnce() -> StartFuture,
     StartFuture: std::future::Future<Output = Result<()>>,
 {
-    uninstall().await?;
-    prepare_sidecar().await?;
-    start_sidecar().await
+    uninstall().await.map_err(UninstallFailure::Service)?;
+    prepare_sidecar().await.map_err(UninstallFailure::Sidecar)?;
+    start_sidecar().await.map_err(UninstallFailure::Sidecar)
 }
 
 #[cfg(target_os = "windows")]
@@ -460,17 +497,24 @@ impl CoreManager {
 
     #[tracing::instrument(skip_all, level = "info", fields(readiness_generation = tracing::field::Empty))]
     pub async fn uninstall_service_and_start_sidecar(&self) -> Result<()> {
-        if !self.try_start_config_update() {
-            anyhow::bail!("configuration update is already running");
-        }
-        defer! {
-            self.finish_config_update();
-        }
-        // Lock order is config then lifecycle, for the unclaimed draft write below.
-        let _config_write = Config::lock_config_write().await;
-        let _life = self.lifecycle_lock.lock().await;
+        let config_write = Config::lock_config_write().await;
+        let update = self.claim_config_update(&config_write)?;
+        let life = self.lifecycle_lock.lock().await;
 
-        self.controlled_stop_core_inner().await?;
+        let previous = if self.current_core_readiness_generation().is_some() {
+            *self.get_running_mode()
+        } else {
+            RunningMode::NotRunning
+        };
+        let start_sidecar = !cfg!(windows) || previous != RunningMode::NotRunning;
+        if let Err(error) = self.controlled_stop_core_inner().await {
+            // A rejected stop can leave the same core running after its proxy was cleared.
+            #[cfg(windows)]
+            if previous == *self.get_running_mode() && self.current_core_readiness_generation().is_some() {
+                return Err(recover_failed_uninstall(previous, error, |_| self.apply_proxy_after_start()).await);
+            }
+            return Err(error);
+        }
 
         let result = run_uninstall_transition(
             || async {
@@ -487,9 +531,15 @@ impl CoreManager {
                 {
                     Config::disable_tun_and_persist().await?;
                 }
-                Config::generate().await
+                if start_sidecar {
+                    Config::generate().await?;
+                }
+                Ok(())
             },
             || async {
+                if !start_sidecar {
+                    return Ok(());
+                }
                 self.start_core_inner().await?;
                 if !matches!(*self.get_running_mode(), RunningMode::Sidecar)
                     || self.current_core_readiness_generation().is_none()
@@ -503,13 +553,77 @@ impl CoreManager {
         )
         .await;
 
-        if let Err(error) = result {
-            if let Err(cleanup_error) = self.rollback_failed_sidecar_transition().await {
-                return Err(proxy_control::rollback_failure(error, cleanup_error)
-                    .context("failed to clear the proxy before rolling back"));
+        let outcome = match result {
+            Ok(()) => Ok(()),
+            Err(UninstallFailure::Service(error)) => {
+                #[cfg(windows)]
+                let error = recover_failed_uninstall(previous, error, |mode| {
+                    Box::pin(self.restore_after_failed_uninstall(mode))
+                })
+                .await;
+                Err(error)
             }
+            Err(UninstallFailure::Sidecar(error)) => {
+                if let Err(cleanup_error) = self.rollback_failed_sidecar_transition().await {
+                    return Err(proxy_control::rollback_failure(error, cleanup_error)
+                        .context("failed to clear the proxy before rolling back"));
+                }
+                Err(error)
+            }
+        };
+        drop(life);
+        drop(update);
+        drop(config_write);
+        outcome
+    }
+
+    #[cfg(windows)]
+    async fn restore_after_failed_uninstall(&self, previous: RunningMode) -> Result<()> {
+        use crate::{
+            constants::timing,
+            utils::retry::{RetryError, RetryPolicy, retry},
+        };
+        use anyhow::Context as _;
+        use std::{num::NonZeroUsize, time::Duration};
+
+        anyhow::ensure!(!Handle::global().is_exiting(), "application is exiting");
+        // The original runtime, including TUN, is still intact. A fresh startup decision could
+        // silently select an unelevated Sidecar in place of the service.
+        let started = match previous {
+            RunningMode::Service => self.start_core_by_service().await,
+            RunningMode::Sidecar => self.start_core_by_sidecar().await,
+            RunningMode::NotRunning => return Ok(()),
+        };
+        if let Err(error) = started {
+            self.rollback_failed_start().await;
             return Err(error);
         }
+        anyhow::ensure!(
+            *self.get_running_mode() == previous && self.current_core_readiness_generation().is_some(),
+            "the previous core did not become ready"
+        );
+        let policy = RetryPolicy::fixed(
+            NonZeroUsize::MIN.saturating_add(timing::SERVICE_START_RETRIES - 1),
+            timing::SERVICE_START_RETRY_DELAY,
+        );
+        let probe = retry(policy, |_| async {
+            Handle::mihomo()
+                .get_base_config()
+                .await
+                .map(|config| (config.mixed_port, config.tun.enable))
+                .map_err(RetryError::Retry)
+        });
+        let (port, tun_enabled) = tokio::time::timeout(Duration::from_secs(3), probe)
+            .await
+            .context("timed out checking the restored core")??;
+        anyhow::ensure!(
+            port == crate::config::MixedPort::desired().await,
+            "restored core is using a different mixed port"
+        );
+        self.apply_proxy_after_start().await?;
+        let required = (previous == RunningMode::Service || crate::core::runstate::RUN_STATE.state().is_admin)
+            && Config::verge().await.latest_arc().enable_tun_mode.unwrap_or_default();
+        anyhow::ensure!(!required || tun_enabled, "restored core did not enable TUN");
         Ok(())
     }
 
@@ -1139,6 +1253,44 @@ mod tests {
                 .unwrap_or(steps.len());
             assert_eq!(&*calls.lock(), &steps[..expected_len]);
             assert_eq!(result.is_err(), fail_at.is_some());
+            assert_eq!(
+                matches!(result, Err(super::UninstallFailure::Service(_))),
+                fail_at == Some(steps[0])
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn failed_uninstall_restores_only_a_running_core_and_keeps_both_failures() {
+        use super::{UninstallRecovery, recover_failed_uninstall};
+
+        for (previous, ready, expected) in [
+            (RunningMode::NotRunning, false, None),
+            (RunningMode::Service, true, Some(UninstallRecovery::Restored)),
+            (RunningMode::Sidecar, false, Some(UninstallRecovery::Failed)),
+        ] {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let error = recover_failed_uninstall(previous, anyhow::anyhow!("uninstall cancelled"), |mode| {
+                assert_eq!(mode, previous);
+                run_ready_core_start_transition(
+                    || transition_step(&calls, "start", None),
+                    || ready,
+                    || transition_step(&calls, "proxy", None),
+                )
+            })
+            .await;
+            assert_eq!(error.downcast_ref::<UninstallRecovery>(), expected.as_ref());
+            let detail = format!("{error:#}");
+            assert!(detail.contains("uninstall cancelled"));
+            match expected {
+                None => assert!(calls.lock().is_empty()),
+                Some(UninstallRecovery::Restored) => assert_eq!(&*calls.lock(), &["start", "proxy"]),
+                Some(UninstallRecovery::Failed) => {
+                    assert_eq!(&*calls.lock(), &["start"]);
+                    assert!(detail.contains("did not become ready"));
+                }
+            }
         }
     }
 

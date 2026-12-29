@@ -182,41 +182,16 @@ impl IProfiles {
         bail!("failed to get the profile item \"uid:{}\"", uid_str);
     }
 
-    async fn append_item(&mut self, item: &mut PrfItem) -> Result<()> {
-        let uid = &item.uid;
-        if uid.is_none() {
-            bail!("the uid should not be null");
+    pub(crate) fn stage_append(&mut self, mut item: PrfItem) -> Result<bool> {
+        let uid = item.uid.as_ref().context("the uid should not be null")?;
+        let activate = self.current.is_none() && matches!(item.itype.as_deref(), Some("remote" | "local"));
+        if activate {
+            self.current = Some(uid.clone());
         }
-
-        if let Some(file_data) = item.file_data.take() {
-            if item.file.is_none() {
-                bail!("the file should not be null");
-            }
-
-            let file = item
-                .file
-                .clone()
-                .ok_or_else(|| anyhow::anyhow!("file field is required when file_data is provided"))?;
-            let path = dirs::app_profiles_dir()?.join(file.as_str());
-
-            fs::write(&path, file_data.as_bytes())
-                .await
-                .with_context(|| format!("failed to write to file \"{file}\""))?;
-        }
-
-        if self.current.is_none() && (item.itype == Some("remote".into()) || item.itype == Some("local".into())) {
-            self.current = uid.to_owned();
-        }
-
-        if self.items.is_none() {
-            self.items = Some(vec![]);
-        }
-
-        if let Some(items) = self.items.as_mut() {
-            items.push(item.to_owned());
-        }
-
-        Ok(())
+        let items = self.items.get_or_insert_default();
+        items.extend(item.prepare_enhancements());
+        items.push(item);
+        Ok(activate)
     }
 
     async fn reorder(&mut self, active_id: &str, over_id: &str) -> Result<()> {
@@ -263,7 +238,7 @@ impl IProfiles {
         bail!("failed to find the profile item \"uid:{uid}\"")
     }
 
-    fn validate_profile_file(file: &str) -> Result<()> {
+    pub(super) fn validate_profile_file(file: &str) -> Result<()> {
         let mut components = Path::new(file).components();
         if file.is_empty()
             || file.contains('/')
@@ -279,41 +254,76 @@ impl IProfiles {
         Ok(())
     }
 
-    /// Updates fields returned by a remote profile refresh.
-    async fn update_item(&mut self, uid: &str, item: &mut PrfItem) -> Result<()> {
-        if self.items.is_none() {
-            self.items = Some(vec![]);
+    pub(crate) fn stage_update(&mut self, uid: &str, previous: &PrfItem, item: &PrfItem) -> Result<bool> {
+        let items = self.items.get_or_insert_default();
+        let existing = items
+            .iter_mut()
+            .find(|entry| entry.uid.as_deref() == Some(uid))
+            .context("profile no longer exists")?;
+        if existing.itype != previous.itype
+            || existing.url != previous.url
+            || existing.file != previous.file
+            || existing.option != previous.option
+            || existing.updated != previous.updated
+        {
+            bail!("Profile changed while downloading the update");
         }
+        existing.extra = item.extra;
+        existing.updated = item.updated;
+        existing.home = item.home.clone();
+        existing.option = PrfOption::merge(existing.option.as_ref(), item.option.as_ref());
+        existing.file.get_or_insert_with(|| format!("{uid}.yaml").into());
+        existing.file_data = item.file_data.clone();
+        let enhancements = existing.prepare_enhancements();
+        items.extend(enhancements);
+        Ok(self.current.as_deref() == Some(uid))
+    }
 
-        let _ = self.get_item(uid)?;
+    pub(crate) async fn save_candidate(&mut self) -> Result<()> {
+        self.persist_pending_files(true).await
+    }
 
-        if let Some(items) = self.items.as_mut() {
-            for each in items.iter_mut() {
-                if each.uid.as_deref() == Some(uid) {
-                    each.extra = item.extra;
-                    each.updated = item.updated;
-                    each.home = item.home.to_owned();
-                    each.option = PrfOption::merge(each.option.as_ref(), item.option.as_ref());
-                    if let Some(file_data) = item.file_data.take() {
-                        let file = each.file.take();
-                        let file =
-                            file.unwrap_or_else(|| item.file.take().unwrap_or_else(|| format!("{}.yaml", uid).into()));
-
-                        each.file = Some(file.clone());
-
-                        let path = dirs::app_profiles_dir()?.join(file.as_str());
-
-                        fs::write(&path, file_data.as_bytes())
-                            .await
-                            .with_context(|| format!("failed to write to file \"{file}\""))?;
-                    }
-
-                    break;
-                }
+    async fn persist_pending_files(&mut self, save_index: bool) -> Result<()> {
+        let directory = dirs::app_profiles_dir()?;
+        let mut paths = Vec::new();
+        let mut bodies = Vec::new();
+        for item in self.items.iter_mut().flatten() {
+            if let Some(body) = item.file_data.take() {
+                let file = item.file.as_deref().context("profile file is required")?;
+                Self::validate_profile_file(file)?;
+                paths.push(directory.join(file));
+                bodies.push((item.uid.clone(), item.itype.as_deref() == Some("remote"), body));
             }
         }
-
-        self.save_file().await
+        let snapshots = super::snapshot::capture_files(&paths).await?;
+        let mut written = 0;
+        let result = async {
+            for (path, (uid, remote, body)) in paths.iter().zip(bodies) {
+                if remote
+                    && let Some(uid) = uid
+                    && path.exists()
+                {
+                    let backup = directory.join(format!("{uid}.prev.yaml"));
+                    if let Err(error) = fs::copy(path, &backup).await {
+                        logging!(warn, Type::Config, "Failed to back up {}: {error:#}", path.display());
+                    }
+                }
+                help::save_yaml_str(path, &body).await?;
+                written += 1;
+            }
+            if save_index {
+                self.save_file().await?;
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(error) = result {
+            if let Err(rollback) = super::snapshot::restore_files(&snapshots[..written]).await {
+                return Err(crate::core::proxy_control::rollback_failure(error, rollback));
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Raise intervals below `min_minutes`. `None`/`0` mean "never auto-update", left alone.
@@ -379,13 +389,20 @@ impl IProfiles {
 
     /// 获取current指向的订阅内容
     pub async fn current_mapping(&self) -> Result<Mapping> {
+        self.current_mapping_in(&dirs::app_profiles_dir()?).await
+    }
+
+    pub(crate) async fn current_mapping_in(&self, directory: &Path) -> Result<Mapping> {
         match (self.current.as_ref(), self.items.as_ref()) {
             (Some(current), Some(items)) => {
                 if let Some(item) = items.iter().find(|e| e.uid.as_ref() == Some(current)) {
                     let file_path = match item.file.as_ref() {
-                        Some(file) => dirs::app_profiles_dir()?.join(file.as_str()),
+                        Some(file) => directory.join(file.as_str()),
                         None => bail!("failed to get the file field"),
                     };
+                    if let Some(data) = &item.file_data {
+                        return help::parse_mapping_content(data.to_string(), &file_path).await;
+                    }
                     return help::read_mapping(&file_path).await;
                 }
                 bail!("failed to find the current profile \"uid:{current}\"");
@@ -415,11 +432,6 @@ impl IProfiles {
 // These helpers serialize asynchronous operations against committed profile data.
 use crate::config::Config;
 
-pub(crate) async fn profiles_append_item_with_filedata_safe(item: &PrfItem, file_data: Option<String>) -> Result<()> {
-    let item = &mut PrfItem::from(item, file_data).await?;
-    profiles_append_item_safe(item).await
-}
-
 pub(crate) async fn profiles_append_item_safe(item: &mut PrfItem) -> Result<()> {
     let profiles = Config::profiles().await;
     profiles_append_item_to_safe(&profiles, item).await
@@ -428,7 +440,9 @@ pub(crate) async fn profiles_append_item_safe(item: &mut PrfItem) -> Result<()> 
 pub(super) async fn profiles_append_item_to_safe(profiles: &Draft<IProfiles>, item: &mut PrfItem) -> Result<()> {
     profiles
         .with_data_modify(|mut profiles| async move {
-            profiles.append_item(item).await?;
+            profiles.stage_append(item.clone())?;
+            profiles.persist_pending_files(false).await?;
+            item.file_data = None;
             Ok((profiles, ()))
         })
         .await
@@ -459,114 +473,6 @@ pub(crate) async fn profiles_save_file_safe() -> Result<()> {
         .await
         .with_data_modify(|profiles| async move {
             profiles.save_file().await?;
-            Ok((profiles, ()))
-        })
-        .await
-}
-
-pub(crate) struct ProfileUpdateSnapshot {
-    pub(crate) uid: String,
-    pub(crate) file: Option<String>,
-    pub(crate) prev_bytes: Option<Vec<u8>>,
-    pub(crate) extra: Option<super::PrfExtra>,
-    pub(crate) updated: Option<usize>,
-    pub(crate) home: Option<String>,
-    pub(crate) option: Option<PrfOption>,
-}
-
-pub(crate) async fn profiles_snapshot_for_rollback(uid: &str) -> Option<ProfileUpdateSnapshot> {
-    let profiles = Config::profiles().await;
-    let profiles_arc = profiles.latest_arc();
-    let item = profiles_arc.get_item(uid).ok()?;
-    let file = item.file.clone();
-    let prev_bytes = if let Some(file_name) = file.as_deref()
-        && let Ok(dir) = dirs::app_profiles_dir()
-    {
-        fs::read(dir.join(file_name)).await.ok()
-    } else {
-        None
-    };
-
-    Some(ProfileUpdateSnapshot {
-        uid: String::from(uid),
-        file,
-        prev_bytes,
-        extra: item.extra,
-        updated: item.updated,
-        home: item.home.clone(),
-        option: item.option.clone(),
-    })
-}
-
-pub(crate) async fn profiles_rollback_update_safe(snapshot: ProfileUpdateSnapshot) -> Result<()> {
-    let _write_guard = PROFILE_WRITE_LOCK.lock().await;
-    if let (Some(file_name), Some(prev_bytes)) = (snapshot.file.as_deref(), snapshot.prev_bytes.as_ref()) {
-        let path = dirs::app_profiles_dir()?.join(file_name);
-        fs::write(&path, prev_bytes)
-            .await
-            .with_context(|| format!("failed to restore profile file \"{file_name}\" during rollback"))?;
-    }
-
-    let uid = snapshot.uid;
-    let extra = snapshot.extra;
-    let updated = snapshot.updated;
-    let home = snapshot.home;
-    let option = snapshot.option;
-    let file = snapshot.file;
-
-    Config::profiles()
-        .await
-        .with_data_modify(|mut profiles| async move {
-            if let Some(items) = profiles.items.as_mut() {
-                for each in items.iter_mut() {
-                    if each.uid.as_deref() == Some(uid.as_str()) {
-                        each.extra = extra;
-                        each.updated = updated;
-                        each.home = home;
-                        each.option = option;
-                        each.file = file;
-                        break;
-                    }
-                }
-            }
-            profiles.save_file().await?;
-            Ok((profiles, ()))
-        })
-        .await
-}
-
-pub(crate) async fn profiles_update_item_safe(index: &str, item: &mut PrfItem) -> Result<()> {
-    let _write_guard = PROFILE_WRITE_LOCK.lock().await;
-    // Keep a `.prev.yaml` safety copy alongside the profile before overwriting it.
-    if item.file_data.is_some()
-        && let Ok(dir) = dirs::app_profiles_dir()
-    {
-        let existing_file = Config::profiles()
-            .await
-            .latest_arc()
-            .get_item(index)
-            .ok()
-            .and_then(|e| e.file.clone());
-        if let Some(file_name) = existing_file {
-            let live_path = dir.join(file_name.as_str());
-            if live_path.exists() {
-                let prev_path = dir.join(format!("{index}.prev.yaml"));
-                if let Err(err) = fs::copy(&live_path, &prev_path).await {
-                    logging!(
-                        warn,
-                        Type::Config,
-                        "Failed to write profile backup {}: {err:#}",
-                        prev_path.display()
-                    );
-                }
-            }
-        }
-    }
-
-    Config::profiles()
-        .await
-        .with_data_modify(|mut profiles| async move {
-            profiles.update_item(index, item).await?;
             Ok((profiles, ()))
         })
         .await
@@ -1192,6 +1098,54 @@ mod tests {
             }),
             ..PrfItem::default()
         }
+    }
+
+    #[tokio::test]
+    async fn only_the_first_profile_requests_activation_and_reads_its_uncommitted_body() -> Result<()> {
+        for kind in ["local", "remote"] {
+            let original = IProfiles::default();
+            let mut candidate = original.clone();
+            let mut first = deletion_item("a", kind, "a.yaml", None);
+            first.file_data = Some("proxies: []".into());
+            assert!(candidate.stage_append(first)?);
+            assert!(
+                candidate
+                    .current_mapping_in(Path::new("."))
+                    .await?
+                    .contains_key("proxies")
+            );
+            assert!(original.current.is_none());
+            assert!(original.items.is_none());
+            assert!(!candidate.stage_append(deletion_item("b", kind, "b.yaml", None))?);
+            assert_eq!(candidate.current.as_deref(), Some("a"));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn refresh_keeps_the_original_body_and_rejects_a_superseded_download() -> Result<()> {
+        let mut original = IProfiles::default();
+        let mut item = deletion_item("a", "remote", "a.yaml", None);
+        item.updated = Some(1);
+        original.stage_append(item)?;
+        let previous = original.get_item("a")?;
+        let download = PrfItem {
+            updated: Some(2),
+            file_data: Some("proxies: []".into()),
+            ..PrfItem::default()
+        };
+        let mut candidate = original.clone();
+        assert!(candidate.stage_update("a", previous, &download)?);
+        assert!(
+            candidate
+                .current_mapping_in(Path::new("."))
+                .await?
+                .contains_key("proxies")
+        );
+        assert_eq!(previous.updated, Some(1));
+        assert!(previous.file_data.is_none());
+        assert!(candidate.stage_update("a", previous, &download).is_err());
+        Ok(())
     }
 
     #[tokio::test]

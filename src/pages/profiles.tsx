@@ -147,17 +147,17 @@ const ProfilePage = () => {
             self_proxy: false,
           },
         } as IProfileItem
-        const data = await readTextFile(file)
-        await mutate(() => createProfile(item, data), {
-          id: 'create-profile',
-          errorNotice: false,
-          revalidate: [['getProfiles']],
-        })
+        try {
+          const data = await readTextFile(file)
+          await mutate(() => createProfile(item, data), {
+            id: 'create-profile',
+            errorNotice: false,
+            revalidate: [['getProfiles']],
+          })
+        } catch (error) {
+          showNotice.error('profiles.page.feedback.errors.createFailed', error)
+        }
       }
-      await mutate(() => enhanceProfiles(), {
-        id: 'enhance-profiles',
-        errorNotice: false,
-      })
     })
 
     return () => {
@@ -1033,12 +1033,9 @@ const ProfilePage = () => {
         batch={nodeImportBatch}
         currentProfile={currentProfileItem}
         onClose={() => setNodeImportBatch(null)}
-        onImported={async (importMode) => {
+        onImported={async () => {
           setUrl('')
           await mutateProfiles()
-          if (importMode === 'standalone') {
-            await onEnhance(false)
-          }
         }}
       />
     </BasePage>
