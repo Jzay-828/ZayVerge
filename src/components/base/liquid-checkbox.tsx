@@ -57,8 +57,13 @@ export const LiquidCheckbox = forwardRef<HTMLInputElement, LiquidCheckboxProps>(
 
     useLayoutEffect(() => {
       const root = rootRef.current
+      if (!glassEnabled || !root) {
+        syncRef.current = null
+        root?.removeAttribute('data-webgl-ready')
+        return
+      }
       const canvas = canvasRef.current
-      if (!root || !canvas) return
+      if (!canvas) return
 
       const renderer = glassEnabled ? getSharedWebGLControlsRenderer() : null
       const backdrop = renderer ? document.createElement('canvas') : null
@@ -273,17 +278,19 @@ export const LiquidCheckbox = forwardRef<HTMLInputElement, LiquidCheckboxProps>(
           onChange={onChange}
           className="zay-lg-checkbox__input"
         />
-        <canvas
-          ref={canvasRef}
-          className="zay-lg-checkbox__webgl"
-          aria-hidden="true"
-          style={{
-            left: -pad,
-            top: -pad,
-            width: canvasSize,
-            height: canvasSize,
-          }}
-        />
+        {glassEnabled && (
+          <canvas
+            ref={canvasRef}
+            className="zay-lg-checkbox__webgl"
+            aria-hidden="true"
+            style={{
+              left: -pad,
+              top: -pad,
+              width: canvasSize,
+              height: canvasSize,
+            }}
+          />
+        )}
         <span className="zay-lg-checkbox__fallback" aria-hidden="true">
           <svg viewBox="0 0 16 16" width="12" height="12" fill="none">
             <path

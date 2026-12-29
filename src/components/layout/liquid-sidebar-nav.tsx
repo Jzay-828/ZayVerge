@@ -167,7 +167,7 @@ export const LiquidSidebarNav = ({
     const lens = lensRef.current
     const rim = rimRef.current
     const specRing = specRingRef.current
-    if (!bar || !list || !select || !lens || !rim || menuUnlocked) {
+    if (!glassEnabled || !bar || !list || !select || !lens || !rim || menuUnlocked) {
       apiRef.current = null
       return
     }
@@ -743,7 +743,7 @@ export const LiquidSidebarNav = ({
       className={`zay-lg-track${isDark ? ' is-dark' : ''}${isCollapsed ? ' is-collapsed' : ''}${menuUnlocked ? ' is-reorder' : ''}`}
       onContextMenu={onContextMenu}
     >
-      {!menuUnlocked && (
+      {glassEnabled && !menuUnlocked && (
         <span
           ref={selectRef}
           className="zay-lg-track__select"
@@ -758,7 +758,7 @@ export const LiquidSidebarNav = ({
         </DragDropProvider>
       </List>
 
-      {!menuUnlocked && (
+      {glassEnabled && !menuUnlocked && (
         <span
           ref={lensRef}
           className="zay-lg-glass zay-lg-track__lens"

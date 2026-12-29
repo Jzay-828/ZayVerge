@@ -2434,78 +2434,91 @@ html[data-window-blurred] .layout.MuiPaper-root::after {
 
 
 /* =====================================================================
-   14. 纯色无玻璃模式（界面设置 → 玻璃效果 关闭：html[data-glass-effect="off"]）
+   14. 极简苹果风纯色性能模式（界面设置 → 玻璃效果 关闭：html[data-glass-effect="off"]）
    ---------------------------------------------------------------------
-   关闭全部液态玻璃特效（WebGL2 折射透镜、SVG 折射、毛玻璃 backdrop-filter、
-   流光背景、指针追光镜面描边），所有玻璃控件与容器回退为干净统一的纯色按钮与纯色卡片。
+   设计理念：macOS Sequoia 降低透明度（Reduce Transparency）高级极简扁平美学 + 极致性能优先
+   · 零 GPU 模糊与遮罩：彻底关闭 backdrop-filter、滚动区 mask-image、流光背景、will-change 升层与非必要动画
+   · 零 JS 弹簧开销：Switch / Checkbox / Segmented / SidebarNav 均已直出最简原生 DOM + 纯 CSS 态切换
+   · 高级简洁苹果风：精准 Apple 瓷白/石墨灰阶、1px 极细描边、12px/8px 克制几何圆角、清晰层次对比
    ===================================================================== */
 :root[data-glass-effect="off"] {
-  --cv-bg:            #111113;
-  --cv-surface:       #1C1C1E;
-  --cv-surface-hover: #252528;
-  --cv-table-header:  #1F1F22;
-  --cv-sidebar:       #18181B;
-  --cv-glass:         #242426;
-  --cv-tooltip:       #2C2C2E;
-  --cv-lg-bg:         #1C1C1E;
+  --cv-bg:            #161618;
+  --cv-surface:       #202024;
+  --cv-surface-hover: #28282D;
+  --cv-table-header:  #1E1E22;
+  --cv-sidebar:       #1C1C1F;
+  --cv-glass:         #222226;
+  --cv-tooltip:       #2A2A30;
+  --cv-lg-bg:         #202024;
   --cv-lg-shadow:     none;
-  --cv-hairline:      #2C2C30;
-  --cv-hairline-2:    #3A3A3F;
-  --cv-window-rim:    #2C2C30;
+  --cv-lg-text-glow:  none;
+  --cv-hairline:      #2C2C32;
+  --cv-hairline-2:    #383840;
+  --cv-window-rim:    #2C2C32;
   --cv-highlight:     transparent;
-  --cv-sep:           #2C2C30;
-  --cv-fill:          #3A3A3C;
-  --cv-fill-2:        #2C2C2E;
-  --cv-fill-3:        #242426;
-  --cv-fill-4:        #1F1F22;
-  --cv-hover:         #2C2C2E;
-  --cv-selected:      #333336;
-  --cv-thumb:         #48484A;
-  --cv-thumb-shadow:  0 1px 2px rgba(0, 0, 0, .35);
-  --cv-elev:          inset 0 0 0 1px #2C2C30;
-  --cv-elev-row:      inset 0 0 0 1px #26262A;
-  --cv-shadow-pop:    0 0 0 1px #3A3A3F, 0 16px 40px rgba(0, 0, 0, .55);
-  --cv-shadow-menu:   0 0 0 1px #3A3A3F, 0 10px 26px rgba(0, 0, 0, .48);
-  --cv-scrim:         rgba(0, 0, 0, .55);
+  --cv-sep:           #2C2C32;
+  --cv-fill:          #3A3A40;
+  --cv-fill-2:        #27272C;
+  --cv-fill-3:        #232328;
+  --cv-fill-4:        #1D1D21;
+  --cv-hover:         #28282E;
+  --cv-selected:      #2F2F36;
+  --cv-thumb:         #3D3D45;
+  --cv-thumb-shadow:  none;
+  --cv-r-lg:          12px;
+  --cv-r-md:          10px;
+  --cv-r-sm:          8px;
+  --cv-r-xl:          14px;
+  --cv-elev:          inset 0 0 0 1px #2E2E34;
+  --cv-elev-row:      inset 0 0 0 1px #29292F;
+  --cv-shadow-pop:    0 0 0 1px #3A3A42, 0 8px 24px rgba(0, 0, 0, .42);
+  --cv-shadow-menu:   0 0 0 1px #3A3A42, 0 6px 18px rgba(0, 0, 0, .38);
+  --cv-scrim:         rgba(0, 0, 0, .48);
+  --cv-sel-bg:        #1B2A3E;
+  --cv-sel-ring:      #0A84FF;
 }
 
 :root[data-theme="light"][data-glass-effect="off"],
 :root[style*="--background-color: #ececec" i][data-glass-effect="off"] {
-  --cv-bg:            #F2F2F7;
+  --cv-bg:            #F5F5F7;
   --cv-surface:       #FFFFFF;
-  --cv-surface-hover: #F5F5F7;
-  --cv-table-header:  #F5F5F7;
-  --cv-sidebar:       #F7F7FA;
+  --cv-surface-hover: #F5F5F8;
+  --cv-table-header:  #F6F6F9;
+  --cv-sidebar:       #EFEFF2;
   --cv-glass:         #FFFFFF;
   --cv-tooltip:       #FFFFFF;
   --cv-lg-bg:         #FFFFFF;
   --cv-lg-shadow:     none;
-  --cv-hairline:      #E2E2E7;
-  --cv-hairline-2:    #D1D1D6;
-  --cv-window-rim:    #D1D1D6;
+  --cv-lg-text-glow:  none;
+  --cv-hairline:      #E5E5EA;
+  --cv-hairline-2:    #D4D4DA;
+  --cv-window-rim:    #D4D4DA;
   --cv-highlight:     transparent;
-  --cv-sep:           #E2E2E7;
+  --cv-sep:           #E5E5EA;
   --cv-fill:          #D1D1D6;
-  --cv-fill-2:        #E5E5EA;
+  --cv-fill-2:        #E6E6EB;
   --cv-fill-3:        #EFEFF4;
   --cv-fill-4:        #F5F5F7;
-  --cv-hover:         #ECECF0;
-  --cv-selected:      #E5E5EA;
+  --cv-hover:         #E7E7EC;
+  --cv-selected:      #E3E3E9;
   --cv-thumb:         #FFFFFF;
-  --cv-thumb-shadow:  0 1px 2px rgba(0, 0, 0, .12);
-  --cv-elev:          inset 0 0 0 1px #E2E2E7;
-  --cv-elev-row:      inset 0 0 0 1px #EBEBF0;
-  --cv-shadow-pop:    0 0 0 1px #D1D1D6, 0 14px 36px rgba(0, 0, 0, .14);
-  --cv-shadow-menu:   0 0 0 1px #D1D1D6, 0 8px 22px rgba(0, 0, 0, .12);
-  --cv-scrim:         rgba(0, 0, 0, .32);
+  --cv-thumb-shadow:  none;
+  --cv-elev:          inset 0 0 0 1px #E5E5EA;
+  --cv-elev-row:      inset 0 0 0 1px #EAEAEF;
+  --cv-shadow-pop:    0 0 0 1px #D4D4DA, 0 8px 22px rgba(0, 0, 0, .10);
+  --cv-shadow-menu:   0 0 0 1px #D4D4DA, 0 4px 14px rgba(0, 0, 0, .09);
+  --cv-scrim:         rgba(0, 0, 0, .24);
+  --cv-sel-bg:        #EDF4FF;
+  --cv-sel-ring:      #007AFF;
 }
 
-/* 彻底关闭全应用所有毛玻璃 backdrop-filter 与流光/渐变虚化层 */
+/* 1. 极致性能清理：零 backdrop-filter、零 will-change 合成层、零滚动区 mask-image、零流光与装饰动画 */
 html[data-glass-effect="off"] *,
 html[data-glass-effect="off"] *::before,
 html[data-glass-effect="off"] *::after {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
+  will-change: auto !important;
 }
 html[data-glass-effect="off"] .layout.MuiPaper-root::before,
 html[data-glass-effect="off"] .layout.MuiPaper-root::after,
@@ -2514,8 +2527,16 @@ html[data-glass-effect="off"] .base-page::after {
   display: none !important;
   animation: none !important;
 }
-
-/* 隐藏全部玻璃镜面描边、菲涅尔边、WebGL2 光学透镜画布与液态水滴层 */
+html[data-glass-effect="off"] .base-container:not(.no-padding),
+html[data-glass-effect="off"] .the-menu-scroll {
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
+}
+html[data-glass-effect="off"] .base-container > section > .base-content,
+html[data-glass-effect="off"] .MuiDialog-container > .MuiPaper-root.MuiDialog-paper,
+html[data-glass-effect="off"] :is(.MuiAutocomplete-popper .MuiPaper-root, .zay-glass-menu-paper) {
+  animation: none !important;
+}
 html[data-glass-effect="off"] :is(
   .zay-lg-specular-ring,
   .zay-lg-glass::before,
@@ -2532,44 +2553,101 @@ html[data-glass-effect="off"] :is(
   display: none !important;
 }
 
-/* 顶部标题栏：纯色胶囊栏 */
-html[data-glass-effect="off"] .base-page > header {
-  background: var(--cv-surface) !important;
-  box-shadow:
-    inset 0 0 0 1px var(--cv-hairline-2),
-    0 1px 3px rgba(0, 0, 0, .06) !important;
+/* 2. 侧边栏：克制扁平苹果风纯色导航，选中态为细腻苹果蓝柔和色块 */
+html[data-glass-effect="off"] .layout-content__left {
+  border-radius: 12px !important;
+  background: var(--cv-sidebar) !important;
+  box-shadow: inset 0 0 0 1px var(--cv-hairline) !important;
 }
-html[data-glass-effect="off"]:not([data-theme="light"]) .base-page > header {
-  box-shadow:
-    inset 0 0 0 1px var(--cv-hairline-2),
-    0 2px 6px rgba(0, 0, 0, .28) !important;
+html[data-glass-effect="off"] .the-menu-scroll {
+  --zay-menu-fade: 8px;
+}
+html[data-glass-effect="off"] .the-menu .MuiListItem-root {
+  height: 44px !important;
+  padding: 2px 0 !important;
+}
+html[data-glass-effect="off"] .layout:not(.layout--nav-collapsed) .the-menu .MuiListItemButton-root {
+  height: 38px !important;
+  min-height: 38px !important;
+  border-radius: 8px !important;
+  transition: background-color 90ms ease !important;
+}
+html[data-glass-effect="off"] .layout.layout--nav-collapsed .the-menu .MuiListItemButton-root {
+  border-radius: 10px !important;
+}
+html[data-glass-effect="off"] .zay-lg-track:not(.is-reorder) .the-menu .MuiListItemButton-root.Mui-selected,
+html[data-glass-effect="off"] .zay-lg-track:not(.is-reorder) .the-menu .MuiListItemButton-root.Mui-selected:hover {
+  background: #E5F0FF !important;
+}
+html[data-glass-effect="off"] .zay-lg-track.is-dark:not(.is-reorder) .the-menu .MuiListItemButton-root.Mui-selected,
+html[data-glass-effect="off"] .zay-lg-track.is-dark:not(.is-reorder) .the-menu .MuiListItemButton-root.Mui-selected:hover {
+  background: #1B2E47 !important;
+}
+html[data-glass-effect="off"] .the-menu .MuiListItemButton-root .MuiListItemIcon-root,
+html[data-glass-effect="off"] .the-menu .MuiListItemButton-root .MuiListItemText-primary {
+  transition: none !important;
 }
 
-/* 全部玻璃按钮回退为干净纯色按钮 */
+/* 3. 页面顶部标题栏：与卡片同圆角的纯净平铺栏（无悬浮重影、无发光） */
+html[data-glass-effect="off"] .base-page > header {
+  height: 48px !important;
+  border-radius: 12px !important;
+  padding: 0 14px 0 18px !important;
+  background: var(--cv-surface) !important;
+  box-shadow: inset 0 0 0 1px var(--cv-hairline) !important;
+}
+html[data-glass-effect="off"] .base-page > header > .MuiTypography-root {
+  text-shadow: none !important;
+}
+html[data-glass-effect="off"] .base-page > header .zay-home-newbtn.MuiButton-root {
+  box-shadow: none !important;
+  transition: background-color 100ms ease !important;
+}
+html[data-glass-effect="off"] .base-page > header .zay-home-newbtn.MuiButton-root:hover,
+html[data-glass-effect="off"] .base-page > header .zay-home-newbtn.MuiButton-root:active {
+  filter: none !important;
+  transform: none !important;
+}
+
+/* 4. 全部按钮（LiquidGlassButton & MUI Button）：统一高级简洁 8px 圆角纯色按钮 */
+html[data-glass-effect="off"] .MuiButton-root {
+  border-radius: 8px !important;
+  box-shadow: none !important;
+  transition: background-color 100ms ease, border-color 100ms ease !important;
+}
+html[data-glass-effect="off"] .MuiButton-root:active {
+  transform: none !important;
+}
+html[data-glass-effect="off"] .MuiButton-contained {
+  box-shadow: none !important;
+}
+html[data-glass-effect="off"] .MuiButton-contained:hover {
+  filter: none !important;
+}
 html[data-glass-effect="off"] .zay-lg-glass,
 html[data-glass-effect="off"] .zay-lg-btn {
+  border-radius: 8px !important;
   background: #FFFFFF !important;
-  color: var(--cv-label) !important;
-  box-shadow: inset 0 0 0 1px #D1D1D6 !important;
-  transition: background-color 140ms ease, filter 140ms ease, transform 120ms ease !important;
+  color: #1D1D1F !important;
+  box-shadow: inset 0 0 0 1px #D4D4DA !important;
+  transition: background-color 100ms ease !important;
 }
 html[data-glass-effect="off"] .zay-lg-btn:hover:not(:disabled) {
   background: #F2F2F7 !important;
 }
 html[data-glass-effect="off"] .zay-lg-btn:active:not(:disabled) {
   background: #E5E5EA !important;
-  transform: scale(0.98);
 }
 html[data-glass-effect="off"] :is(.is-dark .zay-lg-btn, .zay-lg-btn.is-dark) {
-  background: #2C2C2E !important;
+  background: #28282D !important;
   color: #F5F5F7 !important;
-  box-shadow: inset 0 0 0 1px #3A3A3F !important;
+  box-shadow: inset 0 0 0 1px #3A3A42 !important;
 }
 html[data-glass-effect="off"] :is(.is-dark .zay-lg-btn, .zay-lg-btn.is-dark):hover:not(:disabled) {
-  background: #3A3A3C !important;
+  background: #313138 !important;
 }
 html[data-glass-effect="off"] :is(.is-dark .zay-lg-btn, .zay-lg-btn.is-dark):active:not(:disabled) {
-  background: #48484A !important;
+  background: #3A3A42 !important;
 }
 html[data-glass-effect="off"] .zay-lg-btn.zay-lg-btn--prominent {
   background: var(--cv-accent) !important;
@@ -2577,55 +2655,119 @@ html[data-glass-effect="off"] .zay-lg-btn.zay-lg-btn--prominent {
   box-shadow: none !important;
 }
 html[data-glass-effect="off"] .zay-lg-btn.zay-lg-btn--prominent:hover:not(:disabled) {
-  background: var(--cv-accent) !important;
-  filter: brightness(1.08);
+  background: color-mix(in srgb, var(--cv-accent) 90%, #000000) !important;
 }
 html[data-glass-effect="off"] .zay-lg-btn.zay-lg-btn--prominent:active:not(:disabled) {
-  background: var(--cv-accent) !important;
-  filter: brightness(0.94);
+  background: color-mix(in srgb, var(--cv-accent) 80%, #000000) !important;
 }
 html[data-glass-effect="off"] .zay-lg-btn.zay-lg-btn--tinted {
   background: #E8F2FF !important;
   color: var(--cv-accent) !important;
-  box-shadow: inset 0 0 0 1px #C5DFFF !important;
+  box-shadow: none !important;
 }
 html[data-glass-effect="off"] .zay-lg-btn.zay-lg-btn--tinted:hover:not(:disabled) {
-  background: #D8E9FF !important;
+  background: #DCEBFF !important;
 }
 html[data-glass-effect="off"] :is(.is-dark .zay-lg-btn.zay-lg-btn--tinted, .zay-lg-btn.zay-lg-btn--tinted.is-dark) {
-  background: #1C314D !important;
-  color: var(--cv-accent) !important;
-  box-shadow: inset 0 0 0 1px #27446B !important;
+  background: #1B2E47 !important;
+  color: #4DA3FF !important;
+  box-shadow: none !important;
 }
 html[data-glass-effect="off"] :is(.is-dark .zay-lg-btn.zay-lg-btn--tinted, .zay-lg-btn.zay-lg-btn--tinted.is-dark):hover:not(:disabled) {
-  background: #223B5E !important;
+  background: #233A59 !important;
 }
 
-/* 开关：纯色轨道 + 纯白滑块（无 WebGL 透镜、无放大玻璃水滴） */
-html[data-glass-effect="off"] .zay-lg-switch :is(.zay-lg-switch__track, .zay-lg-switch__thumb) {
-  visibility: visible !important;
+/* 5. 纯 CSS 零弹簧极简苹果开关（44×24 标准 / 36×20 紧凑，零 Canvas、零 rAF） */
+.zay-plain-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  width: 44px;
+  height: 24px;
+  border-radius: 999px;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
 }
-html[data-glass-effect="off"] .zay-lg-switch__track {
-  background: #D1D1D6 !important;
+.zay-plain-switch--sm {
+  width: 36px;
+  height: 20px;
 }
-html[data-glass-effect="off"] .zay-lg-switch.is-dark .zay-lg-switch__track {
-  background: #3A3A3C !important;
+.zay-plain-switch.is-disabled {
+  opacity: 0.45;
+  cursor: default;
 }
-html[data-glass-effect="off"] .zay-lg-switch__solid {
-  opacity: 1 !important;
-  background: #FFFFFF !important;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, .22) !important;
+.zay-plain-switch__input {
+  position: absolute;
+  inset: -4px;
+  width: calc(100% + 8px);
+  height: calc(100% + 8px);
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+  z-index: 2;
+}
+.zay-plain-switch__track {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: #D1D1D6;
+  transition: background-color 110ms ease;
+}
+.zay-plain-switch.is-dark .zay-plain-switch__track {
+  background: #3A3A40;
+}
+.zay-plain-switch.is-checked .zay-plain-switch__track {
+  background: #34C759;
+}
+.zay-plain-switch.is-dark.is-checked .zay-plain-switch__track {
+  background: #30D158;
+}
+.zay-plain-switch.is-error.is-checked .zay-plain-switch__track {
+  background: var(--cv-red);
+}
+.zay-plain-switch__thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: #FFFFFF;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .16) !important;
+  transition: transform 110ms ease-out;
+}
+.zay-plain-switch.is-checked .zay-plain-switch__thumb {
+  transform: translateX(20px);
+}
+.zay-plain-switch--sm .zay-plain-switch__thumb {
+  width: 16px;
+  height: 16px;
+}
+.zay-plain-switch--sm.is-checked .zay-plain-switch__thumb {
+  transform: translateX(16px);
+}
+.zay-plain-switch:has(.zay-plain-switch__input:focus-visible) {
+  outline: 2px solid var(--cv-accent) !important;
+  outline-offset: 2px;
 }
 
-/* 复选框：纯色方框 + 纯色选中态 */
+/* 6. 纯 CSS 极简苹果复选框（零 Canvas、零弹簧） */
+html[data-glass-effect="off"] .zay-lg-checkbox {
+  border-radius: 5px;
+}
 html[data-glass-effect="off"] .zay-lg-checkbox__fallback {
   visibility: visible !important;
   background: #FFFFFF !important;
   box-shadow: inset 0 0 0 1.5px #C7C7CC !important;
+  transition: background-color 90ms ease !important;
 }
 html[data-glass-effect="off"] .zay-lg-checkbox.is-dark .zay-lg-checkbox__fallback {
-  background: #2C2C2E !important;
-  box-shadow: inset 0 0 0 1.5px #48484A !important;
+  background: #202024 !important;
+  box-shadow: inset 0 0 0 1.5px #4A4A52 !important;
 }
 html[data-glass-effect="off"] .zay-lg-checkbox.is-checked .zay-lg-checkbox__fallback {
   background: var(--cv-accent) !important;
@@ -2633,53 +2775,75 @@ html[data-glass-effect="off"] .zay-lg-checkbox.is-checked .zay-lg-checkbox__fall
   box-shadow: none !important;
 }
 
-/* 分段控件：纯色底槽 + 纯色滑块 */
-html[data-glass-effect="off"] .zay-lg-seg__track {
-  background: #E5E5EA !important;
+/* 7. 纯 CSS macOS Sequoia 极简分段控件（零浮动层、零 ResizeObserver、零弹簧） */
+html[data-glass-effect="off"] .zay-lg-segmented {
+  height: 32px;
+  padding: 3px;
+  gap: 2px;
+  border-radius: 9px;
+  background: #E6E6EB !important;
   box-shadow: inset 0 0 0 1px #DCDCE2 !important;
 }
-html[data-glass-effect="off"] .zay-lg-segmented.is-dark .zay-lg-seg__track {
-  background: #2C2C2E !important;
-  box-shadow: inset 0 0 0 1px #3A3A3F !important;
+html[data-glass-effect="off"] .zay-lg-segmented--sm {
+  height: 28px;
+  padding: 2px;
+  border-radius: 8px;
 }
-html[data-glass-effect="off"] .zay-lg-seg__pill {
-  opacity: 1 !important;
+html[data-glass-effect="off"] .zay-lg-segmented.is-dark {
+  background: #26262B !important;
+  box-shadow: inset 0 0 0 1px #323238 !important;
+}
+html[data-glass-effect="off"] .zay-lg-seg__item {
+  border-radius: 6px;
+  transition: background-color 90ms ease, color 90ms ease !important;
+}
+html[data-glass-effect="off"] .zay-lg-seg__item[aria-selected="true"] {
   background: #FFFFFF !important;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .10) !important;
+  color: #1D1D1F !important;
+  font-weight: 600 !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .06) !important;
 }
-html[data-glass-effect="off"] .zay-lg-segmented.is-dark .zay-lg-seg__pill {
-  background: #48484A !important;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .30) !important;
+html[data-glass-effect="off"] .zay-lg-segmented.is-dark .zay-lg-seg__item[aria-selected="true"] {
+  background: #3B3B42 !important;
+  color: #F5F5F7 !important;
+  box-shadow: none !important;
 }
-
-/* 侧栏当前选中项：纯色胶囊 */
-html[data-glass-effect="off"] .zay-lg-track__select {
-  opacity: 1 !important;
-  background: #E5E5EA !important;
-}
-html[data-glass-effect="off"] .zay-lg-track.is-dark .zay-lg-track__select {
-  background: #2C2C2E !important;
+html[data-glass-effect="off"] .zay-lg-seg__item[aria-selected="true"] .zay-lg-seg__icon {
+  color: var(--cv-accent) !important;
 }
 
-/* 弹窗 / 菜单 / 弹出框 / 通知：纯色不透明容器 */
-html[data-glass-effect="off"] .MuiDialog-container > .MuiPaper-root.MuiDialog-paper,
+/* 8. 卡片、弹窗、菜单、提示与输入框：极简平铺无渐变无重影 */
+html[data-glass-effect="off"] .MuiDialog-container > .MuiPaper-root.MuiDialog-paper {
+  background: var(--cv-glass) !important;
+  background-image: none !important;
+  border-radius: 14px !important;
+  box-shadow: var(--cv-shadow-pop) !important;
+}
 html[data-glass-effect="off"] :is(.MuiMenu-root .MuiMenu-paper, .MuiAutocomplete-popper .MuiPaper-root, .zay-glass-menu-paper),
 html[data-glass-effect="off"] .MuiPopover-root .MuiPopover-paper:not(.MuiMenu-paper),
 html[data-glass-effect="off"] .MuiSnackbar-root .MuiSnackbarContent-root {
   background: var(--cv-glass) !important;
   background-image: none !important;
-  box-shadow: var(--cv-shadow-pop) !important;
-}
-html[data-glass-effect="off"] :is(.MuiMenu-root .MuiMenu-paper, .MuiAutocomplete-popper .MuiPaper-root, .zay-glass-menu-paper) {
+  border-radius: 10px !important;
   box-shadow: var(--cv-shadow-menu) !important;
-  animation: none !important;
 }
-
-/* 输入框与下拉框：纯色填充 */
+html[data-glass-effect="off"] .MuiTooltip-popper .MuiTooltip-tooltip {
+  background: var(--cv-tooltip) !important;
+  border-radius: 7px !important;
+  box-shadow: 0 0 0 1px var(--cv-hairline-2), 0 3px 10px rgba(0, 0, 0, .12) !important;
+}
 html[data-glass-effect="off"] .MuiOutlinedInput-root,
 html[data-glass-effect="off"] .MuiInputBase-root.MuiOutlinedInput-root {
+  border-radius: 8px !important;
   background: var(--cv-surface) !important;
 }
 html[data-glass-effect="off"] .MuiOutlinedInput-notchedOutline {
   border-color: var(--cv-hairline-2) !important;
+}
+html[data-glass-effect="off"] .MuiButtonGroup-root {
+  border-radius: 9px !important;
+  background: var(--cv-fill-2) !important;
+}
+html[data-glass-effect="off"] .MuiButtonGroup-root .MuiButton-root {
+  border-radius: 6px !important;
 }

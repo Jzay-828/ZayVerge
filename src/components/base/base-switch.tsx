@@ -156,6 +156,10 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
     useLiquidRefraction(lensGlassRef, lensShape, glassEnabled)
 
     useLayoutEffect(() => {
+      if (!glassEnabled) {
+        syncRef.current = null
+        return
+      }
       const root = rootRef.current
       const input = inputRef.current
       const webglCanvas = webglCanvasRef.current
@@ -750,6 +754,55 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
         syncRef.current?.(checked, false)
       }
     }, [checked])
+
+    if (!glassEnabled) {
+      return (
+        <Box
+          ref={rootRef}
+          component="span"
+          className={[
+            'zay-plain-switch',
+            isSmall ? 'zay-plain-switch--sm' : '',
+            edge === 'end' ? 'zay-lg-switch--edge-end' : '',
+            checked ? 'is-checked' : '',
+            disabled ? 'is-disabled' : '',
+            isDark ? 'is-dark' : '',
+            isErrorColor ? 'is-error' : '',
+            className ?? '',
+          ]
+            .filter(Boolean)
+            .join(' ')}
+          style={style}
+          sx={sx}
+          data-checked={checked ? '' : undefined}
+        >
+          <input
+            {...(rest as React.InputHTMLAttributes<HTMLInputElement>)}
+            {...extraInputProps}
+            ref={inputRef}
+            id={id}
+            type="checkbox"
+            role="switch"
+            name={name}
+            value={value == null ? undefined : String(value)}
+            checked={checked}
+            disabled={disabled}
+            aria-label={ariaLabel ?? extraInputProps?.['aria-label']}
+            onBlur={onBlur ?? extraInputProps?.onBlur}
+            onFocus={onFocus ?? extraInputProps?.onFocus}
+            onChange={(event) => {
+              const next = event.currentTarget.checked
+              if (checkedProp === undefined) setUncontrolled(next)
+              onChange?.(event, next)
+            }}
+            className="zay-plain-switch__input"
+          />
+          <span className="zay-plain-switch__track" aria-hidden="true">
+            <span className="zay-plain-switch__thumb" />
+          </span>
+        </Box>
+      )
+    }
 
     return (
       <Box

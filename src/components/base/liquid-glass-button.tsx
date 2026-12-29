@@ -1,6 +1,7 @@
 import { useTheme } from '@mui/material/styles'
 import React, { useImperativeHandle, useMemo, useRef } from 'react'
 
+import { useGlassEffectEnabled } from '@/components/layout/liquid-glass/glass-mode'
 import { useGlassPress } from '@/components/layout/liquid-glass/press'
 import { useLiquidRefraction } from '@/components/layout/liquid-glass/refraction'
 
@@ -38,6 +39,7 @@ export const LiquidGlassButton = React.forwardRef<
   ) => {
     const theme = useTheme()
     const isDark = theme.palette.mode === 'dark'
+    const glassEnabled = useGlassEffectEnabled()
     const btnRef = useRef<HTMLButtonElement>(null)
     const isDisabled = Boolean(disabled || loading)
 
@@ -73,7 +75,9 @@ export const LiquidGlassButton = React.forwardRef<
           .join(' ')}
         {...rest}
       >
-        <span className="zay-lg-specular-ring" aria-hidden="true" />
+        {glassEnabled && (
+          <span className="zay-lg-specular-ring" aria-hidden="true" />
+        )}
         {icon != null && <span className="zay-lg-btn__icon">{icon}</span>}
         {children != null && <span className="zay-lg-btn__label">{children}</span>}
       </button>

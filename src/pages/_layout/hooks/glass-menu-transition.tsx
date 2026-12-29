@@ -144,7 +144,7 @@ export function GlassMenuTransition({
   return (
     <Fade
       {...props}
-      timeout={!glassEnabled ? 120 : reduceMotion ? 0 : timeout}
+      timeout={!glassEnabled ? 0 : reduceMotion ? 0 : timeout}
       onEntering={(paper, appearing) => {
         onEntering?.(paper, appearing)
         animate(paper, true)

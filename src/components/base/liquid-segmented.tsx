@@ -112,6 +112,10 @@ export function LiquidSegmented<T extends string = string>({
   )
 
   useLayoutEffect(() => {
+    if (!glassEnabled) {
+      apiRef.current = null
+      return
+    }
     const bar = barRef.current
     const pill = pillRef.current
     const lens = lensRef.current
@@ -617,14 +621,18 @@ export function LiquidSegmented<T extends string = string>({
         .join(' ')}
       style={style}
     >
-      <span className="zay-lg-seg__track" aria-hidden="true" />
-      <span className="zay-lg-specular-ring" aria-hidden="true" />
-      <span ref={pillRef} className="zay-lg-seg__pill" aria-hidden="true" />
+      {glassEnabled && (
+        <>
+          <span className="zay-lg-seg__track" aria-hidden="true" />
+          <span className="zay-lg-specular-ring" aria-hidden="true" />
+          <span ref={pillRef} className="zay-lg-seg__pill" aria-hidden="true" />
 
-      <span ref={lensRef} className="zay-lg-seg__lens" aria-hidden="true">
-        <span ref={lensShadowRef} className="zay-lg-seg__lens-shadow" />
-        <span ref={lensGlassRef} className="zay-lg-seg__lens-glass" />
-      </span>
+          <span ref={lensRef} className="zay-lg-seg__lens" aria-hidden="true">
+            <span ref={lensShadowRef} className="zay-lg-seg__lens-shadow" />
+            <span ref={lensGlassRef} className="zay-lg-seg__lens-glass" />
+          </span>
+        </>
+      )}
 
       {options.map((opt, idx) => {
         const selected = idx === activeIndex

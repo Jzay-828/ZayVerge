@@ -10,6 +10,8 @@
  *   surfaces instead of re-blurring 15+ layers behind the slow ambient aurora every frame.
  */
 
+import { getGlassEffectEnabled } from './glass-mode'
+
 export interface SpringConfig {
   /** Spring constant k (mass is 1). */
   stiffness: number
@@ -66,6 +68,7 @@ if (typeof window !== 'undefined') {
   window.addEventListener(
     'scroll',
     () => {
+      if (!getGlassEffectEnabled()) return
       if (!scrollInteracting) {
         scrollInteracting = true
         syncInteractingAttr()
