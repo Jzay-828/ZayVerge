@@ -231,6 +231,7 @@
       "layout": {
         "title": "Düzen Ayarı",
         "fields": {
+          "glassEffect": "Cam Efekti",
           "preferSystemTitlebar": "Sistem Başlık Çubuğunu Tercih Et",
           "trafficGraph": "Trafik Grafiği",
           "memoryUsage": "Çekirdek Kullanımı",

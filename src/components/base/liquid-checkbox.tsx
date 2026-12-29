@@ -1,6 +1,7 @@
 import { useTheme } from '@mui/material/styles'
 import React, { forwardRef, useImperativeHandle, useLayoutEffect, useRef } from 'react'
 
+import { useGlassEffectEnabled } from '@/components/layout/liquid-glass/glass-mode'
 import {
   beginGlassInteraction,
   clamp,
@@ -39,6 +40,7 @@ export const LiquidCheckbox = forwardRef<HTMLInputElement, LiquidCheckboxProps>(
     forwardedRef,
   ) => {
     const isDark = useTheme().palette.mode === 'dark'
+    const glassEnabled = useGlassEffectEnabled()
     const boxSize = size === 'sm' ? 20 : 22
     const pad = 14
     const canvasSize = boxSize + pad * 2
@@ -58,7 +60,7 @@ export const LiquidCheckbox = forwardRef<HTMLInputElement, LiquidCheckboxProps>(
       const canvas = canvasRef.current
       if (!root || !canvas) return
 
-      const renderer = getSharedWebGLControlsRenderer()
+      const renderer = glassEnabled ? getSharedWebGLControlsRenderer() : null
       const backdrop = renderer ? document.createElement('canvas') : null
       let webglReady = false
 
@@ -138,7 +140,7 @@ export const LiquidCheckbox = forwardRef<HTMLInputElement, LiquidCheckboxProps>(
       }
 
       const paint = () => {
-        if (!renderer || !backdrop || prefersReducedMotion()) {
+        if (!glassEnabled || !renderer || !backdrop || prefersReducedMotion()) {
           if (webglReady) {
             webglReady = false
             root.removeAttribute('data-webgl-ready')
@@ -197,7 +199,14 @@ export const LiquidCheckbox = forwardRef<HTMLInputElement, LiquidCheckboxProps>(
       paint()
 
       const onDown = (e: PointerEvent) => {
-        if (!e.isPrimary || e.button !== 0 || latestRef.current.disabled) return
+        if (
+          !glassEnabled ||
+          !e.isPrimary ||
+          e.button !== 0 ||
+          latestRef.current.disabled
+        ) {
+          return
+        }
         const box = root.getBoundingClientRect()
         state.lightX = clamp(((e.clientX - box.left) / Math.max(1, box.width) - 0.5) * 2, -1, 1)
         state.lightY = clamp(((e.clientY - box.top) / Math.max(1, box.height) - 0.5) * 2, -1, 1)
@@ -229,7 +238,7 @@ export const LiquidCheckbox = forwardRef<HTMLInputElement, LiquidCheckboxProps>(
         window.removeEventListener('pointerup', onUp)
         window.removeEventListener('pointercancel', onUp)
       }
-    }, [boxSize, canvasSize, isDark, pad, size])
+    }, [boxSize, canvasSize, glassEnabled, isDark, pad, size])
 
     const prevCheckedRef = useRef(Boolean(checked))
     useLayoutEffect(() => {

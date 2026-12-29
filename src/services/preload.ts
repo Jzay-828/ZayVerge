@@ -1,3 +1,5 @@
+import { setGlassEffectEnabled } from '@/components/layout/liquid-glass/glass-mode'
+
 import { getVergeConfig } from './cmds'
 import {
   cacheLanguage,
@@ -52,6 +54,7 @@ const preloadConfig = async () => {
   try {
     const config = await getVergeConfig()
     setPreloadConfig(config)
+    setGlassEffectEnabled(config?.enable_glass_effect ?? true)
     return config
   } catch (error) {
     console.warn('[preload.ts] Failed to read Verge config:', error)

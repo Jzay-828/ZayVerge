@@ -12,6 +12,7 @@
  */
 import { useEffect, useRef } from 'react'
 
+import { useGlassEffectEnabled } from './glass-mode'
 import { mirrorBackdrop, type MirrorController } from './mirror'
 import { clamp } from './spring'
 
@@ -716,6 +717,8 @@ export function useLiquidRefraction(
   mirrorActive?: () => boolean,
   mirrorControllerRef?: React.MutableRefObject<MirrorController | null>,
 ) {
+  const glassEnabled = useGlassEffectEnabled()
+  const active = enabled && glassEnabled
   const signature = JSON.stringify(shape)
   const mirrorActiveRef = useRef(mirrorActive)
   useEffect(() => {
@@ -724,7 +727,7 @@ export function useLiquidRefraction(
 
   useEffect(() => {
     const element = ref.current
-    if (!element || !enabled) return
+    if (!element || !active) return
 
     const parsedShape = JSON.parse(signature) as GlassShape
     const hasMirror = Boolean(parsedShape.copy && mirror?.current)
@@ -855,5 +858,5 @@ export function useLiquidRefraction(
       element.style.removeProperty('--lg-refraction')
       element.removeAttribute('data-lg-refract')
     }
-  }, [enabled, mirror, mirrorControllerRef, ref, signature])
+  }, [active, mirror, mirrorControllerRef, ref, signature])
 }

@@ -9,6 +9,7 @@ import { navItems } from '@/pages/_navigation'
 import { SortableItem } from '../base'
 
 import { LayoutItem } from './layout-item'
+import { useGlassEffectEnabled } from './liquid-glass/glass-mode'
 import type { MirrorController } from './liquid-glass/mirror'
 import { useGlassPointerLight } from './liquid-glass/press'
 import { useLiquidRefraction } from './liquid-glass/refraction'
@@ -77,6 +78,7 @@ export const LiquidSidebarNav = ({
   const { t } = useTranslation()
   const location = useLocation()
   const navigate = useNavigate()
+  const glassEnabled = useGlassEffectEnabled()
 
   const barRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLUListElement>(null)
@@ -136,12 +138,12 @@ export const LiquidSidebarNav = ({
   useLiquidRefraction(
     lensRef,
     lensShape,
-    !menuUnlocked,
+    !menuUnlocked && glassEnabled,
     barRef,
-    () => barRef.current?.hasAttribute('data-lifted') ?? false,
+    () => glassEnabled && (barRef.current?.hasAttribute('data-lifted') ?? false),
     mirrorControllerRef,
   )
-  useGlassPointerLight(barRef, { disabled: menuUnlocked })
+  useGlassPointerLight(barRef, { disabled: menuUnlocked || !glassEnabled })
 
   const apiRef = useRef<{
     syncIndex: (idx: number, animateLift: boolean) => void
@@ -292,8 +294,8 @@ export const LiquidSidebarNav = ({
     const paint = () => {
       if (!W || !H || !items.length) return
       const y = state.y
-      const lift = clamp(state.lift, 0, 1.08)
-      const squash = state.squash
+      const lift = glassEnabled ? clamp(state.lift, 0, 1.08) : 0
+      const squash = glassEnabled ? state.squash : 0
       const clampedLift = clamp(lift, 0, 1)
 
       const ky = ((slotH + (H - slotH) * lift) / H) * (1 + squash)
@@ -305,7 +307,7 @@ export const LiquidSidebarNav = ({
       lens.style.opacity = String(clamp(lift * 4, 0, 1))
       rim.style.opacity = (clampedLift * 0.6).toFixed(3)
 
-      const isLifted = Boolean(gesture) || lift >= 0.02
+      const isLifted = glassEnabled && (Boolean(gesture) || lift >= 0.02)
       const mirror = mirrorControllerRef.current
       if (mirror) {
         mirror.setActive(isLifted)
@@ -428,9 +430,11 @@ export const LiquidSidebarNav = ({
       }
       suppressClick = false
 
-      bar.dataset.lifted = ''
-      liftSpring.tune(SPRINGS.lift)
-      liftSpring.set(1)
+      if (glassEnabled) {
+        bar.dataset.lifted = ''
+        liftSpring.tune(SPRINGS.lift)
+        liftSpring.set(1)
+      }
       ySpring.tune(SPRINGS.snap)
       ySpring.set(anchorY)
       paint()
@@ -592,7 +596,7 @@ export const LiquidSidebarNav = ({
         current = nextIdx
         measure()
         const targetOffset = offsetForIndex(nextIdx)
-        if (!animateLift || prev === nextIdx) {
+        if (!glassEnabled || !animateLift || prev === nextIdx) {
           ySpring.tune(SPRINGS.snap)
           ySpring.set(targetOffset)
           return
@@ -635,7 +639,7 @@ export const LiquidSidebarNav = ({
       delete bar.dataset.lifted
       masked.forEach((host) => host.style.removeProperty('--lg-content-hide'))
     }
-  }, [menuOrder, isCollapsed, menuUnlocked])
+  }, [menuOrder, isCollapsed, menuUnlocked, glassEnabled])
 
   const prevIdxRef = useRef(activeIndex)
   useEffect(() => {

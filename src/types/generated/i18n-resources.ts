@@ -825,6 +825,7 @@ export interface TranslationResources {
               commonTrayIcon: string
               enableTrayIcon: string
               enableTraySpeed: string
+              glassEffect: string
               hoverNavigator: string
               hoverNavigatorDelay: string
               memoryUsage: string

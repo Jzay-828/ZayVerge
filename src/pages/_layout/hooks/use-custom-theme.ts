@@ -7,6 +7,7 @@ import { Theme as TauriOsTheme } from '@tauri-apps/api/window'
 import { useEffect, useMemo } from 'react'
 
 import zayvergeDefaultThemeCss from '@/assets/styles/zayverge-theme.css?raw'
+import { setGlassEffectEnabled } from '@/components/layout/liquid-glass/glass-mode'
 import { useVerge } from '@/hooks/use-verge'
 import { defaultDarkTheme, defaultTheme } from '@/pages/_theme'
 import { useSetThemeMode, useThemeMode } from '@/services/states'
@@ -79,11 +80,16 @@ ${css}
 export const useCustomTheme = () => {
   const appWindow: WebviewWindow = useMemo(() => getCurrentWebviewWindow(), [])
   const { verge } = useVerge()
-  const { theme_mode, theme_setting } = verge ?? {}
+  const { theme_mode, theme_setting, enable_glass_effect } = verge ?? {}
+  const glassEffectEnabled = enable_glass_effect ?? true
   const mode = useThemeMode()
   const setMode = useSetThemeMode()
   const userBackgroundImage = theme_setting?.background_image || ''
   const hasUserBackground = !!userBackgroundImage
+
+  useEffect(() => {
+    setGlassEffectEnabled(glassEffectEnabled)
+  }, [glassEffectEnabled])
 
   useEffect(() => {
     if (theme_mode === 'light' || theme_mode === 'dark') {

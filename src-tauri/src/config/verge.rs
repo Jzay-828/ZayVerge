@@ -39,6 +39,10 @@ pub struct IVerge {
 
     pub traffic_graph: Option<bool>,
 
+    /// Whether to enable Liquid Glass UI effects (defaults to `true`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enable_glass_effect: Option<bool>,
+
     /// show memory info (only for Clash Meta)
     pub enable_memory_usage: Option<bool>,
 
@@ -374,6 +378,7 @@ impl IVerge {
             env_type: Some("powershell".into()),
             start_page: Some("/".into()),
             traffic_graph: Some(true),
+            enable_glass_effect: Some(true),
             enable_memory_usage: Some(true),
             enable_group_icon: Some(true),
             pause_render_traffic_stats_on_blur: Some(true),
@@ -460,6 +465,7 @@ impl IVerge {
         patch!(start_page);
         patch!(startup_script);
         patch!(traffic_graph);
+        patch!(enable_glass_effect);
         patch!(enable_memory_usage);
         patch!(enable_group_icon);
         patch!(pause_render_traffic_stats_on_blur);

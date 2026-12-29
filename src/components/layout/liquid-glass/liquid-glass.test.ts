@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
+import {
+  getGlassEffectEnabled,
+  setGlassEffectEnabled,
+  subscribeGlassEffect,
+} from './glass-mode'
 import { convexLensHeight, squircleInsideDistance } from './refraction'
 import { createFlickTracker } from './spring'
 import { CONTROL_TOKENS, morphSwitchOptics } from './webgl-controls'
@@ -74,5 +79,22 @@ describe('Liquid Glass v4.0 optical math & physics', () => {
     expect(CONTROL_TOKENS.light.topRefl).toBeGreaterThan(
       CONTROL_TOKENS.dark.topRefl,
     )
+  })
+
+  it('manages global glass effect mode reactive state (default enabled)', () => {
+    expect(getGlassEffectEnabled()).toBe(true)
+    let calls = 0
+    const unsub = subscribeGlassEffect(() => {
+      calls++
+    })
+    setGlassEffectEnabled(false)
+    expect(getGlassEffectEnabled()).toBe(false)
+    expect(calls).toBe(1)
+    setGlassEffectEnabled(false)
+    expect(calls).toBe(1)
+    setGlassEffectEnabled(true)
+    expect(getGlassEffectEnabled()).toBe(true)
+    expect(calls).toBe(2)
+    unsub()
   })
 })

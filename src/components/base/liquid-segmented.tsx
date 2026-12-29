@@ -1,6 +1,7 @@
 import { useTheme } from '@mui/material/styles'
 import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 
+import { useGlassEffectEnabled } from '@/components/layout/liquid-glass/glass-mode'
 import { useGlassPointerLight } from '@/components/layout/liquid-glass/press'
 import { useLiquidRefraction } from '@/components/layout/liquid-glass/refraction'
 import {
@@ -63,6 +64,7 @@ export function LiquidSegmented<T extends string = string>({
 }: LiquidSegmentedProps<T>) {
   const theme = useTheme()
   const isDark = theme.palette.mode === 'dark'
+  const glassEnabled = useGlassEffectEnabled()
 
   const barRef = useRef<HTMLDivElement>(null)
   const pillRef = useRef<HTMLSpanElement>(null)
@@ -98,8 +100,8 @@ export function LiquidSegmented<T extends string = string>({
     [size],
   )
 
-  useLiquidRefraction(lensGlassRef, lensShape, true)
-  useGlassPointerLight(barRef)
+  useLiquidRefraction(lensGlassRef, lensShape, glassEnabled)
+  useGlassPointerLight(barRef, { disabled: !glassEnabled })
 
   const apiRef = useRef<{ syncIndex: (idx: number, animate: boolean) => void } | null>(
     null,
@@ -200,9 +202,11 @@ export function LiquidSegmented<T extends string = string>({
 
     const paint = () => {
       if (!lw || !lh || !geos.length) return
-      const lift = clamp(state.lift, 0, 1.18)
+      const lift = glassEnabled ? clamp(state.lift, 0, 1.18) : 0
       const clampedLift = clamp(lift, 0, 1)
-      const stretch = clamp(state.stretch, 0, 0.28) * clampedLift
+      const stretch = glassEnabled
+        ? clamp(state.stretch, 0, 0.28) * clampedLift
+        : 0
 
       const restW = Math.max(12, state.w)
       const restH = Math.max(12, itemH)
@@ -316,17 +320,19 @@ export function LiquidSegmented<T extends string = string>({
       flick.push(event.clientX, event.timeStamp || performance.now())
       suppressClick = false
 
-      bar.dataset.lifted = ''
-      bar.style.setProperty(
-        '--lg-x',
-        `${(((event.clientX - r.left) / Math.max(1, r.width)) * 100).toFixed(1)}%`,
-      )
-      bar.style.setProperty(
-        '--lg-y',
-        `${(((event.clientY - r.top) / Math.max(1, r.height)) * 100).toFixed(1)}%`,
-      )
-      liftSpring.tune(SPRINGS.lift)
-      if (!prefersReducedMotion()) liftSpring.set(1)
+      if (glassEnabled) {
+        bar.dataset.lifted = ''
+        bar.style.setProperty(
+          '--lg-x',
+          `${(((event.clientX - r.left) / Math.max(1, r.width)) * 100).toFixed(1)}%`,
+        )
+        bar.style.setProperty(
+          '--lg-y',
+          `${(((event.clientY - r.top) / Math.max(1, r.height)) * 100).toFixed(1)}%`,
+        )
+        liftSpring.tune(SPRINGS.lift)
+        if (!prefersReducedMotion()) liftSpring.set(1)
+      }
 
       if (!onSel) {
         const idx = indexAt(x)
@@ -555,7 +561,7 @@ export function LiquidSegmented<T extends string = string>({
         if (c) c.style.scale = ''
       })
     }
-  }, [options.length, size, fullWidth])
+  }, [options.length, size, fullWidth, glassEnabled])
 
   useEffect(() => {
     apiRef.current?.syncIndex(activeIndex, true)

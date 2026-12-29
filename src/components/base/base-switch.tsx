@@ -10,6 +10,7 @@ import {
   useState,
 } from 'react'
 
+import { useGlassEffectEnabled } from '@/components/layout/liquid-glass/glass-mode'
 import { useLiquidRefraction } from '@/components/layout/liquid-glass/refraction'
 import {
   beginGlassInteraction,
@@ -124,8 +125,21 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
     const [uncontrolled, setUncontrolled] = useState(Boolean(defaultChecked))
     const checked = checkedProp ?? uncontrolled
     const isErrorColor = color === 'error'
-    const latestRef = useRef({ checked, disabled, isDark, isErrorColor })
-    latestRef.current = { checked, disabled, isDark, isErrorColor }
+    const glassEnabled = useGlassEffectEnabled()
+    const latestRef = useRef({
+      checked,
+      disabled,
+      isDark,
+      isErrorColor,
+      glassEnabled,
+    })
+    latestRef.current = {
+      checked,
+      disabled,
+      isDark,
+      isErrorColor,
+      glassEnabled,
+    }
 
     // SVG/CSS fallback optical lens (active if WebGL2 is unavailable or context lost)
     const lensShape = useMemo(
@@ -139,7 +153,7 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
       }),
       [isSmall],
     )
-    useLiquidRefraction(lensGlassRef, lensShape, true)
+    useLiquidRefraction(lensGlassRef, lensShape, glassEnabled)
 
     useLayoutEffect(() => {
       const root = rootRef.current
@@ -162,7 +176,7 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
         return
       }
 
-      const renderer = getSharedWebGLControlsRenderer()
+      const renderer = glassEnabled ? getSharedWebGLControlsRenderer() : null
       const backdropCanvas = renderer ? document.createElement('canvas') : null
       let webglReady = false
 
@@ -300,8 +314,9 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
 
       const paint = () => {
         const reduced = prefersReducedMotion()
-        const liftVal = reduced ? 0 : clamp(state.lift, 0, 1.25)
-        const stretchVal = reduced
+        const plain = reduced || !glassEnabled
+        const liftVal = plain ? 0 : clamp(state.lift, 0, 1.25)
+        const stretchVal = plain
           ? 0
           : clamp(state.stretch, 0, 0.25) * clamp(liftVal, 0, 1)
 
@@ -313,14 +328,14 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
         const cx = inset + restWidth / 2 + safePos * travel
         const cy = trackHeight / 2
 
-        const lifted = !reduced && liftVal > 0.008
+        const lifted = !plain && liftVal > 0.008
         if (lifted !== wasLifted) {
           wasLifted = lifted
           root.toggleAttribute('data-lifted', lifted)
         }
 
         // Primary path: Shared WebGL2 `#version 300 es` convex optical lens renderer
-        if (renderer && webglCanvas && backdropCanvas && !reduced) {
+        if (renderer && webglCanvas && backdropCanvas && !plain) {
           const dpr = Math.min(window.devicePixelRatio || 1, 2)
           const { isDark: dark, isErrorColor: errCol } = latestRef.current
           drawTrackBackdrop(backdropCanvas, dpr, state.on, dark, errCol)
@@ -386,8 +401,8 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
         thumb.style.transform = `translate3d(${(cx - liftedWidth / 2).toFixed(2)}px, ${(cy - liftedHeight / 2).toFixed(2)}px, 0px) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`
         fill.style.opacity = clamp(state.on, 0, 1).toFixed(3)
 
-        const solidOp = reduced ? 1 : clamp(1 - liftVal * 1.7, 0, 1)
-        const glassOp = reduced ? 0 : clamp(liftVal * 4, 0, 1)
+        const solidOp = plain ? 1 : clamp(1 - liftVal * 1.7, 0, 1)
+        const glassOp = plain ? 0 : clamp(liftVal * 4, 0, 1)
         solid.style.opacity = solidOp.toFixed(3)
 
         const showLens = glassOp > 0.002
@@ -427,7 +442,7 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
 
       const pressThumb = () => {
         clearTimeout(releaseTimer)
-        if (prefersReducedMotion()) {
+        if (prefersReducedMotion() || !glassEnabled) {
           liftSpring.set(0, true)
           return
         }
@@ -711,6 +726,7 @@ export const Switch = forwardRef<HTMLInputElement, GlassSwitchProps>(
     }, [
       canvasHeight,
       canvasWidth,
+      glassEnabled,
       inset,
       isDark,
       isErrorColor,

@@ -231,6 +231,7 @@
       "layout": {
         "title": "Configurações de Layout",
         "fields": {
+          "glassEffect": "Efeito de vidro",
           "preferSystemTitlebar": "Preferir Barra de Título do Sistema",
           "trafficGraph": "Gráfico de Tráfego",
           "memoryUsage": "Uso do Núcleo",

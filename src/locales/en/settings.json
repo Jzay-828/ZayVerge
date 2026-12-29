@@ -237,6 +237,7 @@
       "layout": {
         "title": "Layout Setting",
         "fields": {
+          "glassEffect": "Glass Effect",
           "preferSystemTitlebar": "Prefer System Titlebar",
           "trafficGraph": "Traffic Graph",
           "memoryUsage": "Core Usage",

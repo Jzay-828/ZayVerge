@@ -11,6 +11,7 @@
  */
 import { useEffect } from 'react'
 
+import { useGlassEffectEnabled } from './glass-mode'
 import {
   beginGlassInteraction,
   createSpring,
@@ -36,10 +37,12 @@ export function useGlassPointerLight(
   options: PointerLightOptions = {},
 ) {
   const { disabled = false } = options
+  const glassEnabled = useGlassEffectEnabled()
+  const isDisabled = disabled || !glassEnabled
 
   useEffect(() => {
     const el = ref.current
-    if (!el || disabled) return
+    if (!el || isDisabled) return
 
     let moveFrame = 0
     let latestEvent: PointerEvent | null = null
@@ -101,7 +104,7 @@ export function useGlassPointerLight(
       el.removeEventListener('pointerleave', onLeave)
       el.removeEventListener('pointercancel', onLeave)
     }
-  }, [ref, disabled])
+  }, [ref, isDisabled])
 }
 
 export interface PressOptions {
@@ -123,12 +126,14 @@ export function useGlassPress(
     stretch = 0.18,
     disabled = false,
   } = options
+  const glassEnabled = useGlassEffectEnabled()
+  const isDisabled = disabled || !glassEnabled
 
-  useGlassPointerLight(ref, { disabled })
+  useGlassPointerLight(ref, { disabled: isDisabled })
 
   useEffect(() => {
     const el = ref.current
-    if (!el || disabled) return
+    if (!el || isDisabled) return
 
     const v = { sx: 1, sy: 1, tx: 0, ty: 0 }
     const paint = () => {
@@ -346,5 +351,5 @@ export function useGlassPress(
       el.style.removeProperty('scale')
       el.style.removeProperty('translate')
     }
-  }, [ref, grow, hoverGrow, lean, stretch, disabled])
+  }, [ref, grow, hoverGrow, lean, stretch, isDisabled])
 }

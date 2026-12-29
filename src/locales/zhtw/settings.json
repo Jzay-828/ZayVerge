@@ -231,6 +231,7 @@
       "layout": {
         "title": "介面設定",
         "fields": {
+          "glassEffect": "玻璃效果",
           "preferSystemTitlebar": "優先使用系統標題欄",
           "trafficGraph": "流量圖表",
           "memoryUsage": "內核佔用",

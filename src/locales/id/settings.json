@@ -231,6 +231,7 @@
       "layout": {
         "title": "Pengaturan Tata Letak",
         "fields": {
+          "glassEffect": "Efek Kaca",
           "preferSystemTitlebar": "Prefer System Titlebar",
           "trafficGraph": "Grafik Lalu Lintas",
           "memoryUsage": "Penggunaan Memori",

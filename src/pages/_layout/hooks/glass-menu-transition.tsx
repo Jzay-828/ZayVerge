@@ -1,6 +1,7 @@
 import { Fade, type FadeProps, type PopoverProps } from '@mui/material'
 import { useEffect, useRef } from 'react'
 
+import { useGlassEffectEnabled } from '@/components/layout/liquid-glass/glass-mode'
 import {
   beginGlassInteraction,
   prefersReducedMotion,
@@ -56,7 +57,8 @@ export function GlassMenuTransition({
   const panelAnimationRef = useRef<Animation>(null)
   const listAnimationRef = useRef<Animation>(null)
   const releaseRef = useRef<(() => void) | null>(null)
-  const reduceMotion = prefersReducedMotion()
+  const glassEnabled = useGlassEffectEnabled()
+  const reduceMotion = prefersReducedMotion() || !glassEnabled
 
   useEffect(
     () => () => {
@@ -142,7 +144,7 @@ export function GlassMenuTransition({
   return (
     <Fade
       {...props}
-      timeout={reduceMotion ? 0 : timeout}
+      timeout={!glassEnabled ? 120 : reduceMotion ? 0 : timeout}
       onEntering={(paper, appearing) => {
         onEntering?.(paper, appearing)
         animate(paper, true)

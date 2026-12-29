@@ -231,6 +231,7 @@
       "layout": {
         "title": "تنظیمات چیدمان",
         "fields": {
+          "glassEffect": "جلوه شیشه‌ای",
           "preferSystemTitlebar": "Prefer System Titlebar",
           "trafficGraph": "نمودار ترافیک",
           "memoryUsage": "استفاده از حافظه",

@@ -231,6 +231,7 @@
       "layout": {
         "title": "Расположение көйләүләре",
         "fields": {
+          "glassEffect": "Glass Effect",
           "preferSystemTitlebar": "Prefer System Titlebar",
           "trafficGraph": "Трафик графигы",
           "memoryUsage": "Хәтер куллану",

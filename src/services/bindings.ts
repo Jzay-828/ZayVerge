@@ -431,6 +431,8 @@ export type IVerge_Deserialize = {
   start_page?: string | null
   startup_script?: string | null
   traffic_graph?: boolean | null
+  /**  Whether to enable Liquid Glass UI effects (defaults to `true`). */
+  enable_glass_effect?: boolean | null
   /**  show memory info (only for Clash Meta) */
   enable_memory_usage?: boolean | null
   enable_group_icon?: boolean | null
@@ -522,6 +524,8 @@ export type IVerge_Serialize = {
   start_page: string | null
   startup_script: string | null
   traffic_graph: boolean | null
+  /**  Whether to enable Liquid Glass UI effects (defaults to `true`). */
+  enable_glass_effect?: boolean | null
   /**  show memory info (only for Clash Meta) */
   enable_memory_usage: boolean | null
   enable_group_icon?: boolean | null

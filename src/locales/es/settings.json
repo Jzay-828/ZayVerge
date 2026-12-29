@@ -231,6 +231,7 @@
       "layout": {
         "title": "Configuración de la interfaz",
         "fields": {
+          "glassEffect": "Efecto de vidrio",
           "preferSystemTitlebar": "Prefer System Titlebar",
           "trafficGraph": "Gráfico de tráfico",
           "memoryUsage": "Uso de memoria del núcleo",

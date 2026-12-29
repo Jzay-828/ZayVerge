@@ -231,6 +231,7 @@
       "layout": {
         "title": "إعدادات التخطيط",
         "fields": {
+          "glassEffect": "تأثير الزجاج",
           "preferSystemTitlebar": "Prefer System Titlebar",
           "trafficGraph": "مخطط حركة المرور",
           "memoryUsage": "استهلاك الذاكرة",

@@ -18,6 +18,7 @@ import { forwardRef, useEffect, useImperativeHandle, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { BaseDialog, DialogRef, Switch, TooltipIcon } from '@/components/base'
+import { setGlassEffectEnabled } from '@/components/layout/liquid-glass/glass-mode'
 import { DEFAULT_HOVER_DELAY } from '@/components/proxy/proxy-group-navigator'
 import { useVerge } from '@/hooks/use-verge'
 import { useWindowDecorations } from '@/hooks/use-window'
@@ -123,6 +124,25 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
       onCancel={() => setOpen(false)}
     >
       <List>
+        <Item>
+          <ListItemText
+            primary={t('settings.components.verge.layout.fields.glassEffect')}
+          />
+          <GuardState
+            value={verge?.enable_glass_effect ?? true}
+            valueProps="checked"
+            onCatch={onError}
+            onFormat={onSwitchFormat}
+            onChange={(e) => {
+              setGlassEffectEnabled(e)
+              onChangeData({ enable_glass_effect: e })
+            }}
+            onGuard={(e) => patchVerge({ enable_glass_effect: e })}
+          >
+            <Switch edge="end" />
+          </GuardState>
+        </Item>
+
         <Item>
           <ListItemText
             primary={t(

@@ -2427,3 +2427,255 @@ html[data-window-blurred] .layout.MuiPaper-root::after {
     transition-duration: .01ms !important;
   }
 }
+
+
+/* =====================================================================
+   14. 纯色无玻璃模式（界面设置 → 玻璃效果 关闭：html[data-glass-effect="off"]）
+   ---------------------------------------------------------------------
+   关闭全部液态玻璃特效（WebGL2 折射透镜、SVG 折射、毛玻璃 backdrop-filter、
+   流光背景、指针追光镜面描边），所有玻璃控件与容器回退为干净统一的纯色按钮与纯色卡片。
+   ===================================================================== */
+:root[data-glass-effect="off"] {
+  --cv-bg:            #111113;
+  --cv-surface:       #1C1C1E;
+  --cv-surface-hover: #252528;
+  --cv-table-header:  #1F1F22;
+  --cv-sidebar:       #18181B;
+  --cv-glass:         #242426;
+  --cv-tooltip:       #2C2C2E;
+  --cv-lg-bg:         #1C1C1E;
+  --cv-lg-shadow:     none;
+  --cv-hairline:      #2C2C30;
+  --cv-hairline-2:    #3A3A3F;
+  --cv-window-rim:    #2C2C30;
+  --cv-highlight:     transparent;
+  --cv-sep:           #2C2C30;
+  --cv-fill:          #3A3A3C;
+  --cv-fill-2:        #2C2C2E;
+  --cv-fill-3:        #242426;
+  --cv-fill-4:        #1F1F22;
+  --cv-hover:         #2C2C2E;
+  --cv-selected:      #333336;
+  --cv-thumb:         #48484A;
+  --cv-thumb-shadow:  0 1px 2px rgba(0, 0, 0, .35);
+  --cv-elev:          inset 0 0 0 1px #2C2C30;
+  --cv-elev-row:      inset 0 0 0 1px #26262A;
+  --cv-shadow-pop:    0 0 0 1px #3A3A3F, 0 16px 40px rgba(0, 0, 0, .55);
+  --cv-shadow-menu:   0 0 0 1px #3A3A3F, 0 10px 26px rgba(0, 0, 0, .48);
+  --cv-scrim:         rgba(0, 0, 0, .55);
+}
+
+:root[data-theme="light"][data-glass-effect="off"],
+:root[style*="--background-color: #ececec" i][data-glass-effect="off"] {
+  --cv-bg:            #F2F2F7;
+  --cv-surface:       #FFFFFF;
+  --cv-surface-hover: #F5F5F7;
+  --cv-table-header:  #F5F5F7;
+  --cv-sidebar:       #F7F7FA;
+  --cv-glass:         #FFFFFF;
+  --cv-tooltip:       #FFFFFF;
+  --cv-lg-bg:         #FFFFFF;
+  --cv-lg-shadow:     none;
+  --cv-hairline:      #E2E2E7;
+  --cv-hairline-2:    #D1D1D6;
+  --cv-window-rim:    #D1D1D6;
+  --cv-highlight:     transparent;
+  --cv-sep:           #E2E2E7;
+  --cv-fill:          #D1D1D6;
+  --cv-fill-2:        #E5E5EA;
+  --cv-fill-3:        #EFEFF4;
+  --cv-fill-4:        #F5F5F7;
+  --cv-hover:         #ECECF0;
+  --cv-selected:      #E5E5EA;
+  --cv-thumb:         #FFFFFF;
+  --cv-thumb-shadow:  0 1px 2px rgba(0, 0, 0, .12);
+  --cv-elev:          inset 0 0 0 1px #E2E2E7;
+  --cv-elev-row:      inset 0 0 0 1px #EBEBF0;
+  --cv-shadow-pop:    0 0 0 1px #D1D1D6, 0 14px 36px rgba(0, 0, 0, .14);
+  --cv-shadow-menu:   0 0 0 1px #D1D1D6, 0 8px 22px rgba(0, 0, 0, .12);
+  --cv-scrim:         rgba(0, 0, 0, .32);
+}
+
+/* 彻底关闭全应用所有毛玻璃 backdrop-filter 与流光/渐变虚化层 */
+html[data-glass-effect="off"] *,
+html[data-glass-effect="off"] *::before,
+html[data-glass-effect="off"] *::after {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+html[data-glass-effect="off"] .layout.MuiPaper-root::before,
+html[data-glass-effect="off"] .layout.MuiPaper-root::after,
+html[data-glass-effect="off"] .base-page::before,
+html[data-glass-effect="off"] .base-page::after {
+  display: none !important;
+  animation: none !important;
+}
+
+/* 隐藏全部玻璃镜面描边、菲涅尔边、WebGL2 光学透镜画布与液态水滴层 */
+html[data-glass-effect="off"] :is(
+  .zay-lg-specular-ring,
+  .zay-lg-glass::before,
+  .zay-lg-glass::after,
+  .base-page > header::before,
+  .zay-lg-switch__webgl,
+  .zay-lg-switch__lens-shadow,
+  .zay-lg-switch__lens-glass,
+  .zay-lg-checkbox__webgl,
+  .zay-lg-seg__lens,
+  .zay-lg-segmented::after,
+  .zay-lg-track__lens
+) {
+  display: none !important;
+}
+
+/* 顶部标题栏：纯色胶囊栏 */
+html[data-glass-effect="off"] .base-page > header {
+  background: var(--cv-surface) !important;
+  box-shadow:
+    inset 0 0 0 1px var(--cv-hairline-2),
+    0 1px 3px rgba(0, 0, 0, .06) !important;
+}
+html[data-glass-effect="off"]:not([data-theme="light"]) .base-page > header {
+  box-shadow:
+    inset 0 0 0 1px var(--cv-hairline-2),
+    0 2px 6px rgba(0, 0, 0, .28) !important;
+}
+
+/* 全部玻璃按钮回退为干净纯色按钮 */
+html[data-glass-effect="off"] .zay-lg-glass,
+html[data-glass-effect="off"] .zay-lg-btn {
+  background: #FFFFFF !important;
+  color: var(--cv-label) !important;
+  box-shadow: inset 0 0 0 1px #D1D1D6 !important;
+  transition: background-color 140ms ease, filter 140ms ease, transform 120ms ease !important;
+}
+html[data-glass-effect="off"] .zay-lg-btn:hover:not(:disabled) {
+  background: #F2F2F7 !important;
+}
+html[data-glass-effect="off"] .zay-lg-btn:active:not(:disabled) {
+  background: #E5E5EA !important;
+  transform: scale(0.98);
+}
+html[data-glass-effect="off"] :is(.is-dark .zay-lg-btn, .zay-lg-btn.is-dark) {
+  background: #2C2C2E !important;
+  color: #F5F5F7 !important;
+  box-shadow: inset 0 0 0 1px #3A3A3F !important;
+}
+html[data-glass-effect="off"] :is(.is-dark .zay-lg-btn, .zay-lg-btn.is-dark):hover:not(:disabled) {
+  background: #3A3A3C !important;
+}
+html[data-glass-effect="off"] :is(.is-dark .zay-lg-btn, .zay-lg-btn.is-dark):active:not(:disabled) {
+  background: #48484A !important;
+}
+html[data-glass-effect="off"] .zay-lg-btn.zay-lg-btn--prominent {
+  background: var(--cv-accent) !important;
+  color: #FFFFFF !important;
+  box-shadow: none !important;
+}
+html[data-glass-effect="off"] .zay-lg-btn.zay-lg-btn--prominent:hover:not(:disabled) {
+  background: var(--cv-accent) !important;
+  filter: brightness(1.08);
+}
+html[data-glass-effect="off"] .zay-lg-btn.zay-lg-btn--prominent:active:not(:disabled) {
+  background: var(--cv-accent) !important;
+  filter: brightness(0.94);
+}
+html[data-glass-effect="off"] .zay-lg-btn.zay-lg-btn--tinted {
+  background: #E8F2FF !important;
+  color: var(--cv-accent) !important;
+  box-shadow: inset 0 0 0 1px #C5DFFF !important;
+}
+html[data-glass-effect="off"] .zay-lg-btn.zay-lg-btn--tinted:hover:not(:disabled) {
+  background: #D8E9FF !important;
+}
+html[data-glass-effect="off"] :is(.is-dark .zay-lg-btn.zay-lg-btn--tinted, .zay-lg-btn.zay-lg-btn--tinted.is-dark) {
+  background: #1C314D !important;
+  color: var(--cv-accent) !important;
+  box-shadow: inset 0 0 0 1px #27446B !important;
+}
+html[data-glass-effect="off"] :is(.is-dark .zay-lg-btn.zay-lg-btn--tinted, .zay-lg-btn.zay-lg-btn--tinted.is-dark):hover:not(:disabled) {
+  background: #223B5E !important;
+}
+
+/* 开关：纯色轨道 + 纯白滑块（无 WebGL 透镜、无放大玻璃水滴） */
+html[data-glass-effect="off"] .zay-lg-switch :is(.zay-lg-switch__track, .zay-lg-switch__thumb) {
+  visibility: visible !important;
+}
+html[data-glass-effect="off"] .zay-lg-switch__track {
+  background: #D1D1D6 !important;
+}
+html[data-glass-effect="off"] .zay-lg-switch.is-dark .zay-lg-switch__track {
+  background: #3A3A3C !important;
+}
+html[data-glass-effect="off"] .zay-lg-switch__solid {
+  opacity: 1 !important;
+  background: #FFFFFF !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .22) !important;
+}
+
+/* 复选框：纯色方框 + 纯色选中态 */
+html[data-glass-effect="off"] .zay-lg-checkbox__fallback {
+  visibility: visible !important;
+  background: #FFFFFF !important;
+  box-shadow: inset 0 0 0 1.5px #C7C7CC !important;
+}
+html[data-glass-effect="off"] .zay-lg-checkbox.is-dark .zay-lg-checkbox__fallback {
+  background: #2C2C2E !important;
+  box-shadow: inset 0 0 0 1.5px #48484A !important;
+}
+html[data-glass-effect="off"] .zay-lg-checkbox.is-checked .zay-lg-checkbox__fallback {
+  background: var(--cv-accent) !important;
+  color: #FFFFFF !important;
+  box-shadow: none !important;
+}
+
+/* 分段控件：纯色底槽 + 纯色滑块 */
+html[data-glass-effect="off"] .zay-lg-seg__track {
+  background: #E5E5EA !important;
+  box-shadow: inset 0 0 0 1px #DCDCE2 !important;
+}
+html[data-glass-effect="off"] .zay-lg-segmented.is-dark .zay-lg-seg__track {
+  background: #2C2C2E !important;
+  box-shadow: inset 0 0 0 1px #3A3A3F !important;
+}
+html[data-glass-effect="off"] .zay-lg-seg__pill {
+  opacity: 1 !important;
+  background: #FFFFFF !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .10) !important;
+}
+html[data-glass-effect="off"] .zay-lg-segmented.is-dark .zay-lg-seg__pill {
+  background: #48484A !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .30) !important;
+}
+
+/* 侧栏当前选中项：纯色胶囊 */
+html[data-glass-effect="off"] .zay-lg-track__select {
+  opacity: 1 !important;
+  background: #E5E5EA !important;
+}
+html[data-glass-effect="off"] .zay-lg-track.is-dark .zay-lg-track__select {
+  background: #2C2C2E !important;
+}
+
+/* 弹窗 / 菜单 / 弹出框 / 通知：纯色不透明容器 */
+html[data-glass-effect="off"] .MuiDialog-container > .MuiPaper-root.MuiDialog-paper,
+html[data-glass-effect="off"] :is(.MuiMenu-root .MuiMenu-paper, .MuiAutocomplete-popper .MuiPaper-root, .zay-glass-menu-paper),
+html[data-glass-effect="off"] .MuiPopover-root .MuiPopover-paper:not(.MuiMenu-paper),
+html[data-glass-effect="off"] .MuiSnackbar-root .MuiSnackbarContent-root {
+  background: var(--cv-glass) !important;
+  background-image: none !important;
+  box-shadow: var(--cv-shadow-pop) !important;
+}
+html[data-glass-effect="off"] :is(.MuiMenu-root .MuiMenu-paper, .MuiAutocomplete-popper .MuiPaper-root, .zay-glass-menu-paper) {
+  box-shadow: var(--cv-shadow-menu) !important;
+  animation: none !important;
+}
+
+/* 输入框与下拉框：纯色填充 */
+html[data-glass-effect="off"] .MuiOutlinedInput-root,
+html[data-glass-effect="off"] .MuiInputBase-root.MuiOutlinedInput-root {
+  background: var(--cv-surface) !important;
+}
+html[data-glass-effect="off"] .MuiOutlinedInput-notchedOutline {
+  border-color: var(--cv-hairline-2) !important;
+}
