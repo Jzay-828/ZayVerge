@@ -1,33 +1,41 @@
+#[cfg(windows)]
+mod windows;
+
+#[cfg(not(windows))]
+use crate::core::proxy_control;
+#[cfg(any(not(windows), test))]
+use crate::core::proxy_control::SystemProxyStateUnknown;
 use crate::{
     config::{Config, MixedPort},
-    core::proxy_control::{self, SystemProxyStateUnknown},
     singleton,
     utils::server,
 };
 use anyhow::Result;
+#[cfg(any(not(windows), test))]
 use clash_verge_logging::{Type, logging};
 use parking_lot::RwLock;
+#[cfg(not(windows))]
 use scopeguard::defer;
 use smartstring::alias::String;
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
-use sysproxy::{Autoproxy, GuardMonitor, GuardType, Sysproxy};
+use std::sync::Arc;
+#[cfg(not(windows))]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(any(not(windows), test))]
+use std::time::Duration;
+#[cfg(not(windows))]
+use sysproxy::GuardMonitor;
+use sysproxy::{Autoproxy, GuardType, Sysproxy};
 use tokio::sync::Mutex as TokioMutex;
 
+#[cfg(any(not(windows), test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProxyApplyStep {
     Sysproxy,
     Autoproxy,
 }
 
+#[cfg(any(not(windows), test))]
 const fn proxy_apply_steps(sys_enabled: bool, auto_enabled: bool) -> [ProxyApplyStep; 2] {
-    // Disabling PAC clears WinINET proxy flags on Windows, so pure global
-    // proxy mode must clear PAC before enabling Sysproxy.
     if sys_enabled && !auto_enabled {
         [ProxyApplyStep::Autoproxy, ProxyApplyStep::Sysproxy]
     } else {
@@ -36,9 +44,11 @@ const fn proxy_apply_steps(sys_enabled: bool, auto_enabled: bool) -> [ProxyApply
 }
 
 /// Maximum guard drain time before OS state is unknown.
+#[cfg(any(not(windows), test))]
 const GUARD_DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Authoritative OS state after a failed proxy write.
+#[cfg(any(not(windows), test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AuthoritativeState {
     /// No write is known to have landed.
@@ -48,12 +58,14 @@ enum AuthoritativeState {
 }
 
 /// Choose state from reliable evidence that a write landed.
+#[cfg(any(not(windows), test))]
 fn authoritative_state(error: &anyhow::Error, earlier_step_completed: bool) -> AuthoritativeState {
     // Linux setter success is not reliable write evidence.
     authoritative_state_from(!cfg!(target_os = "linux"), error, earlier_step_completed)
 }
 
 /// Testable form with explicit write-evidence reliability.
+#[cfg(any(not(windows), test))]
 fn authoritative_state_from(
     write_evidence_is_reliable: bool,
     error: &anyhow::Error,
@@ -74,6 +86,7 @@ fn authoritative_state_from(
     }
 }
 
+#[cfg(any(not(windows), test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OsProxyState {
     AlreadyApplied,
@@ -94,6 +107,7 @@ fn target_is_already_in_place(snapshot: &sysproxy::ProxySnapshot, sys: &Sysproxy
 }
 
 /// Treat failed reads as different so writes are skipped only with proof.
+#[cfg(any(not(windows), test))]
 fn classify_os_proxy_state(snapshot: Result<bool>) -> OsProxyState {
     match snapshot {
         Ok(true) => OsProxyState::AlreadyApplied,
@@ -115,12 +129,13 @@ fn read_os_proxy_state(sys: &Sysproxy, auto: &Autoproxy) -> OsProxyState {
     classify_os_proxy_state(already_applied)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn read_os_proxy_state(_sys: &Sysproxy, _auto: &Autoproxy) -> OsProxyState {
     classify_os_proxy_state(Err(anyhow::anyhow!("per-protocol proxy snapshots are macOS only")))
 }
 
 /// Disable, drain a racing guard if needed, then disable again.
+#[cfg(any(not(windows), test))]
 async fn disable_until_the_last_write_is_ours<Disable, DisableFuture, Drain, DrainFuture>(
     drained: bool,
     disable: Disable,
@@ -150,6 +165,7 @@ where
 }
 
 /// Return the first failure after logging every attempted write.
+#[cfg(any(not(windows), test))]
 fn first_failure<const N: usize>(attempts: [(&'static str, Result<()>); N]) -> Result<()> {
     let mut first: Option<anyhow::Error> = None;
     for (what, outcome) in attempts {
@@ -163,6 +179,7 @@ fn first_failure<const N: usize>(attempts: [(&'static str, Result<()>); N]) -> R
 }
 
 /// Attempt to disable both proxy kinds even if the first fails.
+#[cfg(any(not(windows), test))]
 fn disable_both<Global, Pac>(disable_global: Global, disable_pac: Pac) -> Result<()>
 where
     Global: FnOnce() -> Result<()>,
@@ -180,6 +197,7 @@ where
 /// service appears, so a skipped enable would claim a proxy the OS never received.
 ///
 /// Reports whether the write reached the OS, so recovery does not mistake a skip for evidence.
+#[cfg(not(windows))]
 fn skip_without_network_service(enabling: bool, outcome: sysproxy::Result<()>) -> Result<bool> {
     match outcome {
         Err(error) if !enabling && proxy_control::is_missing_network_service(&error) => {
@@ -191,6 +209,7 @@ fn skip_without_network_service(enabling: bool, outcome: sysproxy::Result<()>) -
 }
 
 /// Force both proxy kinds off, in one blocking hop.
+#[cfg(not(windows))]
 async fn disable_all_proxies(sys: Sysproxy, auto: Autoproxy) -> Result<()> {
     tokio::task::spawn_blocking(move || {
         disable_both(
@@ -202,6 +221,7 @@ async fn disable_all_proxies(sys: Sysproxy, auto: Autoproxy) -> Result<()> {
 }
 
 /// Reconcile OS and guard state while preserving the original failure.
+#[cfg(any(not(windows), test))]
 async fn recover_from_failed_write<Guard, Compensate, CompensateFuture>(
     error: anyhow::Error,
     earlier_step_completed: bool,
@@ -231,6 +251,7 @@ where
     }
 }
 
+#[cfg(not(windows))]
 async fn current_os_proxy_state(sys: Sysproxy, auto: Autoproxy) -> OsProxyState {
     tokio::task::spawn_blocking(move || read_os_proxy_state(&sys, &auto))
         .await
@@ -242,20 +263,30 @@ async fn current_os_proxy_state(sys: Sysproxy, auto: Autoproxy) -> OsProxyState 
 
 pub(crate) struct Sysopt {
     update_lock: TokioMutex<()>,
+    #[cfg(not(windows))]
     guard_operation_lock: TokioMutex<()>,
+    #[cfg(not(windows))]
     reset_sysproxy: AtomicBool,
     inner_proxy: Arc<RwLock<(Sysproxy, Autoproxy)>>,
+    #[cfg(not(windows))]
     guard: Arc<RwLock<GuardMonitor>>,
+    #[cfg(windows)]
+    session: Arc<TokioMutex<windows::Session>>,
 }
 
 impl Default for Sysopt {
     fn default() -> Self {
         Self {
             update_lock: TokioMutex::new(()),
+            #[cfg(not(windows))]
             guard_operation_lock: TokioMutex::new(()),
+            #[cfg(not(windows))]
             reset_sysproxy: AtomicBool::new(false),
             inner_proxy: Arc::new(RwLock::new((Sysproxy::default(), Autoproxy::default()))),
+            #[cfg(not(windows))]
             guard: Arc::new(RwLock::new(GuardMonitor::new(GuardType::None, Duration::from_secs(30)))),
+            #[cfg(windows)]
+            session: Arc::default(),
         }
     }
 }
@@ -292,11 +323,8 @@ async fn get_bypass() -> String {
 
 singleton!(Sysopt, SYSOPT);
 
+#[cfg(not(windows))]
 impl Sysopt {
-    fn new() -> Self {
-        Self::default()
-    }
-
     fn access_guard(&self) -> Arc<RwLock<GuardMonitor>> {
         Arc::clone(&self.guard)
     }
@@ -403,6 +431,12 @@ impl Sysopt {
             }
         }
     }
+}
+
+impl Sysopt {
+    fn new() -> Self {
+        Self::default()
+    }
 
     /// Wait for any in-progress `update_sysproxy` to finish, so that a
     /// subsequent read of OS-level sysproxy state sees a fully applied
@@ -416,6 +450,10 @@ impl Sysopt {
     pub(super) async fn update_sysproxy(&self) -> Result<()> {
         let _lock = self.update_lock.lock().await;
         let verge = Config::verge().await.latest_arc();
+        #[cfg(windows)]
+        if !verge.enable_system_proxy.unwrap_or_default() {
+            return self.restore_proxy(false).await;
+        }
         // Configured, not live: this runs while the Core is being started or restarted, and
         // asking a Core that is not up yet would only fall back here anyway.
         let port = MixedPort::desired().await;
@@ -435,10 +473,9 @@ impl Sysopt {
             sys.host = proxy_host.into();
             sys.port = port;
             sys.bypass = bypass.into();
-            auto.url = format!("http://{proxy_host}:{pac_port}/commands/pac");
+            auto.url = format!("http://127.0.0.1:{pac_port}/commands/pac");
 
             // `enable_system_proxy` is the master switch.
-            // When disabled, force clear both global proxy and PAC at OS level.
             let guard_type = if !sys_enable {
                 sys.enable = false;
                 auto.enable = false;
@@ -464,6 +501,13 @@ impl Sysopt {
             (sys.clone(), auto.clone(), guard_type)
         };
 
+        self.apply_sysproxy(sys, auto, guard_type).await
+    }
+}
+
+#[cfg(not(windows))]
+impl Sysopt {
+    async fn apply_sysproxy(&self, sys: Sysproxy, auto: Autoproxy, guard_type: GuardType) -> Result<()> {
         let _guard_operation = self.guard_operation_lock.lock().await;
 
         // Drain the guard before any OS read or write.

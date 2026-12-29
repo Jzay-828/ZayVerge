@@ -145,13 +145,21 @@ export const selectGlobalChainNodes = (
 export const selectRuleChainMembers = (
   view: ProxyViewV1,
   groupName: string,
+  runtimeProxies: unknown,
 ): Array<{ memberIndex: number; member: ResolvedProxyMember }> => {
   const group = view.groups.find(({ name }) => name === groupName)
   if (!group) return []
 
+  const writable = new Set(
+    selectRuntimeStandaloneNodes(view, runtimeProxies).map(
+      ({ recordId }) => recordId,
+    ),
+  )
   return group.members.flatMap((memberRef, memberIndex) => {
     const member = resolveMember(view, memberRef)
-    return member.kind === 'group' ? [] : [{ memberIndex, member }]
+    return member.kind === 'node' && writable.has(member.node.recordId)
+      ? [{ memberIndex, member }]
+      : []
   })
 }
 

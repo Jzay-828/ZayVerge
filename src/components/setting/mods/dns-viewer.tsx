@@ -32,15 +32,7 @@ import {
   MonacoEditor,
   Switch,
 } from '@/components/base'
-import { useClash } from '@/hooks/use-clash'
-import { useProfiles } from '@/hooks/use-profiles'
-import { useVerge } from '@/hooks/use-verge'
-import {
-  applyDnsConfig,
-  getDnsConfigContent,
-  saveDnsConfig,
-  validateDnsConfig,
-} from '@/services/cmds'
+import { getDnsConfigContent, saveDnsConfig } from '@/services/cmds'
 import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
 import { useThemeMode } from '@/services/states'
@@ -192,14 +184,6 @@ const DEFAULT_DNS_CONFIG = {
 
 export function DnsViewer({ ref }: { ref?: Ref<DialogRef> }) {
   const { t } = useTranslation()
-  const { mutateClash } = useClash()
-  const { verge } = useVerge()
-  const { current: currentProfile } = useProfiles()
-  const dnsEnabled = currentProfile
-    ? (verge?.profile_dns_settings?.[currentProfile.uid!]?.enabled ??
-      verge?.enable_dns_settings ??
-      false)
-    : false
   const themeMode = useThemeMode()
 
   const [open, setOpen] = useState(false)
@@ -524,50 +508,6 @@ export function DnsViewer({ ref }: { ref?: Ref<DialogRef> }) {
         id: 'save-dns-config',
         errorNotice: false,
       })
-
-      const validation = await validateDnsConfig()
-
-      if (validation.status !== 'valid') {
-        const errorMsg =
-          validation.status === 'invalid'
-            ? validation.message
-            : 'Configuration validation skipped'
-        let cleanErrorMsg = errorMsg
-
-        if (errorMsg.includes('level=error')) {
-          const errorLines = errorMsg
-            .split('\n')
-            .filter(
-              (line) =>
-                line.includes('level=error') ||
-                line.includes('level=fatal') ||
-                line.includes('failed'),
-            )
-
-          if (errorLines.length > 0) {
-            cleanErrorMsg = errorLines
-              .map((line) => {
-                const msgMatch = line.match(/msg="([^"]+)"/)
-                return msgMatch ? msgMatch[1] : line
-              })
-              .join(', ')
-          }
-        }
-
-        showNotice.error(
-          'settings.modals.dns.messages.configError',
-          cleanErrorMsg,
-        )
-        return
-      }
-
-      if (dnsEnabled) {
-        await mutate(() => applyDnsConfig(true), {
-          id: 'apply-dns-config',
-          errorNotice: false,
-        })
-        mutateClash()
-      }
 
       setOpen(false)
       showNotice.success('settings.modals.dns.messages.saved')

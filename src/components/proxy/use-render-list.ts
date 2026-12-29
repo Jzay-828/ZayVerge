@@ -141,11 +141,12 @@ export const useRenderList = (
   )
 
   const chainOccurrences = useMemo(() => {
-    if (!proxyView || !isChainMode) return []
-    if (mode === 'rule' && selectedGroup) {
-      return selectRuleChainMembers(proxyView, selectedGroup)
+    if (!proxyView || !isChainMode || !runtimeConfig) return []
+    if (mode === 'rule') {
+      return selectedGroup
+        ? selectRuleChainMembers(proxyView, selectedGroup, runtimeProxies)
+        : []
     }
-    if (!runtimeConfig) return []
     return selectGlobalChainNodes(proxyView, runtimeProxies).map(
       (node, memberIndex) => ({
         memberIndex,

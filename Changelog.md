@@ -19,6 +19,23 @@
        scripts-workflow/group_platforms.sh regroups, --check verifies
      HTML comments are stripped by the update dialog's sanitizer and hidden on
      GitHub, so they never reach users. -->
+## v1.4.1
+
+<details>
+<summary><strong> 🐞 修复问题 </strong></summary>
+
+- 修复 PAC 保存后端口被固定，以及自定义代理地址时 PAC 失效的问题
+- 修复「DNS 覆写」保存失败后原有配置丢失的问题
+- 修复撤销快捷规则时一并清除后续修改的问题
+- 修复链式代理草稿误显示已连接，以及断开时影响原有节点选择和其他代理链的问题
+
+**🖥️ Windows**
+
+- Windows：修复启动、关闭系统代理或退出时覆盖其他应用代理设置的问题
+- Windows：修复安装、卸载或更改自启动时干扰其他代理客户端、共享服务和启动项的问题
+
+</details>
+
 ## v2.5.10
 
 <details>

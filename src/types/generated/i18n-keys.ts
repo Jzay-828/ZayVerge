@@ -33,6 +33,7 @@ export const translationKeys = [
   'connections.components.actions.undoRule',
   'connections.components.actions.ruleUndone',
   'connections.components.actions.ruleUndoFailed',
+  'connections.components.actions.ruleEditConflict',
   'connections.components.actions.pauseRefresh',
   'connections.components.actions.resumeRefresh',
   'connections.components.columnManager.title',

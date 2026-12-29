@@ -7,6 +7,7 @@ import {
   readProfileFile,
   saveProfileFile,
 } from '@/services/cmds'
+import { mutate } from '@/services/mutate'
 
 const MULTI_PART_TLDS = new Set([
   'co.uk',
@@ -199,7 +200,53 @@ export interface ApplyQuickRuleOptions {
 export interface AppliedQuickRuleResult {
   ruleLine: string
   rulesUid: string
+  target: QuickRuleTarget
   previousYaml: string
+  appliedYaml: string
+}
+
+type RuleDocument = {
+  prepend: string[]
+  append: string[]
+  delete: string[]
+}
+
+function parseRules(content: string): RuleDocument {
+  const parsed = content.trim() ? (yaml.load(content) ?? {}) : {}
+  if (typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('INVALID_RULES_YAML')
+  }
+  const rules = { prepend: [], append: [], delete: [], ...parsed }
+  for (const list of [rules.prepend, rules.append, rules.delete]) {
+    if (!Array.isArray(list) || list.some((item) => typeof item !== 'string')) {
+      throw new Error('INVALID_RULES_YAML')
+    }
+  }
+  return rules
+}
+
+export function isRuleEditConflict(error: unknown) {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    error.code === 'PROFILE_EDIT_CONFLICT'
+  )
+}
+
+async function editRules(rulesUid: string, edit: (current: string) => string) {
+  const result = await mutate(
+    async () => {
+      const previousYaml = await readProfileFile(rulesUid)
+      const appliedYaml = edit(previousYaml)
+      if (!(await saveProfileFile(rulesUid, appliedYaml, previousYaml))) {
+        throw new Error('SAVE_RULE_FAILED')
+      }
+      return { previousYaml, appliedYaml }
+    },
+    { id: `save-profile-file:${rulesUid}`, errorNotice: false },
+  )
+  return result.value
 }
 
 export function collectMatchingConnectionIds(
@@ -253,57 +300,14 @@ export async function applyQuickRule({
     throw new Error('NO_RULES_PROFILE')
   }
 
-  const rawYaml = await readProfileFile(rulesUid)
-  let parsedRaw: unknown = {}
-  if (rawYaml.trim()) {
-    try {
-      parsedRaw = yaml.load(rawYaml) ?? {}
-    } catch {
-      throw new Error('INVALID_RULES_YAML')
-    }
-  }
-  if (
-    typeof parsedRaw !== 'object' ||
-    parsedRaw === null ||
-    Array.isArray(parsedRaw)
-  ) {
-    throw new Error('INVALID_RULES_YAML')
-  }
-
-  const parsed = parsedRaw as {
-    prepend?: unknown[]
-    append?: unknown[]
-    delete?: unknown[]
-  }
-  const prepend = (Array.isArray(parsed.prepend) ? parsed.prepend : []).filter(
-    (item): item is string =>
-      typeof item === 'string' && !sameRuleMatcher(item, target),
-  )
-  const append = (Array.isArray(parsed.append) ? parsed.append : []).filter(
-    (item): item is string =>
-      typeof item === 'string' && !sameRuleMatcher(item, target),
-  )
-  const deleteSeq = (Array.isArray(parsed.delete) ? parsed.delete : []).filter(
-    (item): item is string => typeof item === 'string',
-  )
-
   const ruleLine = formatRuleLine(target, policy)
-  const nextPrepend = [ruleLine, ...prepend]
-
-  const dumped = yaml.dump(
-    {
-      prepend: nextPrepend,
-      append,
-      delete: deleteSeq,
-    },
-    { forceQuotes: true },
-  )
-
-  // saveProfileFile validates and triggers a single runtime reload when rulesUid affects active profile
-  const saved = await saveProfileFile(rulesUid, dumped)
-  if (!saved) {
-    throw new Error('SAVE_RULE_FAILED')
-  }
+  const change = await editRules(rulesUid, (content) => {
+    const rules = parseRules(content)
+    const keep = (line: string) => !sameRuleMatcher(line, target)
+    rules.prepend = [ruleLine, ...rules.prepend.filter(keep)]
+    rules.append = rules.append.filter(keep)
+    return yaml.dump(rules, { forceQuotes: true })
+  })
 
   const idsToClose = new Set<string>(closeConnectionIds ?? [])
   if (closeConnectionId) {
@@ -315,12 +319,63 @@ export async function applyQuickRule({
     )
   }
 
-  return { ruleLine, rulesUid, previousYaml: rawYaml }
+  return { ruleLine, rulesUid, target, ...change }
 }
 
-export async function undoQuickRule(
-  rulesUid: string,
-  previousYaml: string,
-): Promise<boolean> {
-  return saveProfileFile(rulesUid, previousYaml)
+// Anchor replaced rules to surviving neighbours because new quick rules shift every index.
+function restoreMatches(
+  current: string[],
+  original: string[],
+  matches: (line: string) => boolean,
+) {
+  const restored = current.filter((line) => !matches(line))
+  if (!original.some(matches)) return restored
+  let position = -1
+  for (const [index, line] of original.entries()) {
+    if (!matches(line)) {
+      const anchor = restored.indexOf(line, Math.max(position, 0))
+      if (anchor >= 0) position = anchor + 1
+      continue
+    }
+    if (position < 0) {
+      const next = original
+        .slice(index + 1)
+        .find((rule) => restored.includes(rule))
+      position = next === undefined ? restored.length : restored.indexOf(next)
+    }
+    restored.splice(position++, 0, line)
+  }
+  return restored
+}
+
+export async function undoQuickRule({
+  ruleLine,
+  rulesUid,
+  target,
+  previousYaml,
+  appliedYaml,
+}: AppliedQuickRuleResult) {
+  await editRules(rulesUid, (content) => {
+    if (content === appliedYaml) return previousYaml
+
+    const current = parseRules(content)
+    const original = parseRules(previousYaml)
+    const matches = (line: string) => sameRuleMatcher(line, target)
+    const selected = current.prepend.filter(matches)
+    if (
+      selected.length !== 1 ||
+      selected[0] !== ruleLine ||
+      current.append.some(matches) ||
+      JSON.stringify(current.delete.filter(matches)) !==
+        JSON.stringify(original.delete.filter(matches))
+    ) {
+      throw Object.assign(new Error('Rule changed since it was applied'), {
+        code: 'PROFILE_EDIT_CONFLICT',
+      })
+    }
+
+    current.prepend = restoreMatches(current.prepend, original.prepend, matches)
+    current.append = restoreMatches(current.append, original.append, matches)
+    return yaml.dump(current, { forceQuotes: true })
+  })
 }

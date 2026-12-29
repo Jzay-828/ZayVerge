@@ -862,8 +862,14 @@ fn merge_dns_config(mut config: Mapping, mut dns_config: Mapping) -> (Mapping, M
 }
 
 /// Returns the merged config and the non-empty fields owned by the DNS page.
-async fn apply_dns_settings(config: Mapping, enable_dns_settings: bool) -> (Mapping, Mapping) {
-    if enable_dns_settings && let Ok(app_dir) = dirs::app_home_dir() {
+async fn apply_dns_settings(config: Mapping, enabled: bool, candidate: Option<Mapping>) -> (Mapping, Mapping) {
+    if !enabled {
+        return (config, Mapping::new());
+    }
+    if let Some(candidate) = candidate {
+        return merge_dns_config(config, candidate);
+    }
+    if let Ok(app_dir) = dirs::app_home_dir() {
         let dns_path = app_dir.join(constants::files::DNS_CONFIG);
 
         if dns_path.exists()
@@ -880,6 +886,7 @@ async fn apply_dns_settings(config: Mapping, enable_dns_settings: bool) -> (Mapp
 /// Returns the enhanced profile, its original keys, script logs, and DNS override decision.
 pub async fn enhance(
     profiles: &IProfiles,
+    dns_candidate: Option<Mapping>,
 ) -> Result<(Mapping, HashSet<String>, HashMap<String, ResultLog>, DnsOverrideState)> {
     let profile_uid = profiles.current.as_deref().unwrap_or_default();
     let cfg_vals = get_config_values(profile_uid).await;
@@ -937,7 +944,7 @@ pub async fn enhance(
 
     let config = apply_builtin_scripts(config, clash_core, enable_builtin);
     let config = use_tun(config, enable_tun);
-    let (config, dns_settings) = apply_dns_settings(config, enable_dns_settings).await;
+    let (config, dns_settings) = apply_dns_settings(config, enable_dns_settings, dns_candidate).await;
 
     let authoritative = AuthoritativeFields::capture(&config, &gui_tun_keys, dns_settings);
 

@@ -234,7 +234,11 @@ impl Config {
     }
 
     pub(crate) async fn generate_with_profiles(profiles: &IProfiles) -> Result<()> {
-        let (mut config, exists_keys, logs, dns_override) = enhance::enhance(profiles).await?;
+        Self::generate_with_dns(profiles, None).await
+    }
+
+    pub(crate) async fn generate_with_dns(profiles: &IProfiles, candidate: Option<Mapping>) -> Result<()> {
+        let (mut config, exists_keys, logs, dns_override) = enhance::enhance(profiles, candidate).await?;
 
         resolve_provider_path_conflicts(&mut config, &dirs::app_home_dir()?)?;
         sanitize_tunnels_proxy(&mut config);
@@ -247,6 +251,7 @@ impl Config {
             *d = IRuntime {
                 config: Some(config),
                 dns_override: Some(dns_override),
+                proxy_chain: None,
                 exists_keys,
                 chain_logs: logs,
             }

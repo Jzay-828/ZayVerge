@@ -159,12 +159,9 @@ export const SysproxyViewer = forwardRef<DialogRef>((props, ref) => {
       return systemProxyAddress
     }
   }, [value.pac, value.proxy_host, displayedMixedPort, systemProxyAddress])
-  const getCurrentPacUrl = useMemo(() => {
-    const host = value.proxy_host || '127.0.0.1'
-    return embeddedServerPort
-      ? `http://${host}:${embeddedServerPort}/commands/pac`
-      : '-'
-  }, [embeddedServerPort, value.proxy_host])
+  const getCurrentPacUrl = embeddedServerPort
+    ? `http://127.0.0.1:${embeddedServerPort}/commands/pac`
+    : '-'
 
   const bypassError =
     value.enable_bypass_check &&
@@ -279,9 +276,11 @@ export const SysproxyViewer = forwardRef<DialogRef>((props, ref) => {
     const hostnameRegex =
       /^(([a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9])\.)*([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9-]*[A-Za-z0-9])$/
 
+    const ipv6Host = value.proxy_host.replace(/^\[(.+)\]$/, '$1')
+    const isIpv6 = ipv6Regex.test(ipv6Host)
     if (
       !ipv4Regex.test(value.proxy_host) &&
-      !ipv6Regex.test(value.proxy_host) &&
+      !isIpv6 &&
       !hostnameRegex.test(value.proxy_host)
     ) {
       showNotice.error('settings.modals.sysproxy.messages.invalidProxyHost')
@@ -312,25 +311,11 @@ export const SysproxyViewer = forwardRef<DialogRef>((props, ref) => {
       patch.use_default_bypass = value.use_default
     }
 
-    let pacContent = value.pac_content
-    if (pacContent) {
-      pacContent = pacContent.replace(/%proxy_host%/g, value.proxy_host)
-      const mixedPortStr = displayedMixedPort.toString()
-      pacContent = pacContent.replace(/%mixed-port%/g, mixedPortStr)
+    if (value.pac_content !== pac_file_content) {
+      patch.pac_file_content = value.pac_content
     }
 
-    if (pacContent !== pac_file_content) {
-      patch.pac_file_content = pacContent
-    }
-
-    let proxyHost = value.proxy_host
-    if (
-      ipv6Regex.test(proxyHost) &&
-      !proxyHost.startsWith('[') &&
-      !proxyHost.endsWith(']')
-    ) {
-      proxyHost = `[${proxyHost}]`
-    }
+    const proxyHost = isIpv6 ? `[${ipv6Host}]` : value.proxy_host
 
     if (proxyHost !== proxy_host) {
       patch.proxy_host = proxyHost

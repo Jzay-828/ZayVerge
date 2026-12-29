@@ -47,6 +47,8 @@ export function useProxyBandwidth(nodeName: string) {
 
       try {
         const res = await testProxyBandwidth(groupName, nodeName)
+        if (res.mbps === null)
+          throw new Error('No bandwidth measurement returned')
         activeTestNode = null
         stateMap.set(nodeName, { loading: false, result: res })
         emit()

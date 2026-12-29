@@ -2,18 +2,69 @@ use crate::core::notify::{Refresh, announce};
 use anyhow::{Result, ensure};
 use clash_verge_draft::DraftTransaction;
 use serde::Serialize;
+use serde_yaml_ng::Mapping;
 use smartstring::alias::String;
+use std::sync::Arc;
 
 use crate::{
     config::{
         Config,
         dns::{ProfileDnsSettings, dns_override_source},
         profiles::PROFILE_WRITE_LOCK,
+        snapshot::{capture_files, restore_files},
     },
-    constants::files::DNS_CONFIG,
-    core::CoreManager,
-    utils::dirs,
+    constants::files::{DNS_CONFIG, RUNTIME_CONFIG},
+    core::{CoreManager, proxy_control},
+    utils::{dirs, help, yaml_emitter},
 };
+
+pub async fn save_dns_config(config: Mapping) -> Result<()> {
+    let yaml = yaml_emitter::to_mihomo_config_string(&config)?;
+    let candidate = serde_yaml_ng::from_str::<Mapping>(&yaml)?;
+    let _profile_write = PROFILE_WRITE_LOCK.lock().await;
+    let config_write = Config::lock_config_write().await;
+    let home = dirs::app_home_dir()?;
+    let dns_path = home.join(DNS_CONFIG);
+    let profiles = Config::profiles().await.data_arc();
+    let verge = Config::verge().await.data_arc();
+    if !profiles
+        .current
+        .as_deref()
+        .is_some_and(|uid| verge.dns_settings_for(uid).enabled)
+    {
+        return help::save_yaml_str(&dns_path, &yaml).await;
+    }
+
+    let manager = CoreManager::global();
+    let update = manager.claim_config_update(&config_write)?;
+    let runtime = Config::runtime().await;
+    let transaction = DraftTransaction::begin(vec![&runtime])?;
+    let original = runtime.data_arc();
+    let mut snapshots = Vec::new();
+    let result = manager
+        .update_config_with_candidate(&update, Config::generate_with_dns(&profiles, Some(candidate)), async {
+            let before = capture_files(&[dns_path.clone(), home.join(RUNTIME_CONFIG)]).await?;
+            help::save_yaml_str(&dns_path, &yaml).await?;
+            snapshots = before;
+            Ok(())
+        })
+        .await;
+    if let Err(error) = result {
+        transaction.rollback();
+        // A replacement core may already be running even if restoring the system proxy failed.
+        if !Arc::ptr_eq(&original, &runtime.data_arc()) {
+            announce(Refresh::Clash);
+        } else if let Err(rollback) = restore_files(&snapshots).await {
+            return Err(proxy_control::rollback_failure(error, rollback));
+        }
+        return Err(error);
+    }
+    transaction.commit();
+    drop(update);
+    drop(config_write);
+    announce(Refresh::Clash);
+    Ok(())
+}
 
 #[derive(Serialize, specta::Type)]
 #[serde(tag = "status", rename_all = "snake_case")]

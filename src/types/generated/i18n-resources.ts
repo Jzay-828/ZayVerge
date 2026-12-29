@@ -17,6 +17,7 @@ export interface TranslationResources {
           resumeRefresh: string
           ruleAdded: string
           ruleAddFailed: string
+          ruleEditConflict: string
           ruleUndoFailed: string
           ruleUndone: string
           siteDirect: string

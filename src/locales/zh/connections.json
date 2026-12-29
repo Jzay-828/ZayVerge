@@ -38,6 +38,7 @@
       "undoRule": "撤销",
       "ruleUndone": "已撤销分流规则：{{rule}}",
       "ruleUndoFailed": "撤销分流规则失败",
+      "ruleEditConflict": "分流规则已更改，已保留最新内容。请检查规则后重试。",
       "pauseRefresh": "暂停刷新列表（便于查看与右键）",
       "resumeRefresh": "恢复实时刷新"
     },

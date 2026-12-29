@@ -7,7 +7,7 @@ pub(crate) struct FileSnapshot {
     content: Option<Vec<u8>>,
 }
 
-async fn capture_files(paths: &[PathBuf]) -> Result<Vec<FileSnapshot>> {
+pub(crate) async fn capture_files(paths: &[PathBuf]) -> Result<Vec<FileSnapshot>> {
     let mut snapshots = Vec::with_capacity(paths.len());
     for path in paths {
         let content = match tokio::fs::read(path).await {
@@ -34,11 +34,11 @@ pub(crate) async fn restore_files(snapshots: &[FileSnapshot]) -> Result<()> {
     let mut errors = Vec::new();
     for snapshot in snapshots {
         let result = match &snapshot.content {
-            Some(content) => tokio::fs::write(&snapshot.path, content).await,
+            Some(content) => crate::utils::help::save_bytes(&snapshot.path, content).await,
             None => match tokio::fs::remove_file(&snapshot.path).await {
                 Ok(()) => Ok(()),
                 Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-                Err(error) => Err(error),
+                Err(error) => Err(error.into()),
             },
         };
         if let Err(error) = result {
@@ -76,12 +76,16 @@ mod tests {
             tokio::fs::write(path, format!("original-{index}")).await?;
         }
 
-        let snapshots = capture_files(&paths).await?;
+        let dns = root.join("dns_config.yaml");
+        let mut snapshots = capture_files(&paths).await?;
+        snapshots.extend(capture_files(std::slice::from_ref(&dns)).await?);
+        tokio::fs::write(&dns, "new DNS settings").await?;
         tokio::fs::write(&paths[0], "changed").await?;
         tokio::fs::write(&paths[1], "changed").await?;
         tokio::fs::remove_file(&paths[2]).await?;
         restore_files(&snapshots).await?;
 
+        assert!(!tokio::fs::try_exists(dns).await?);
         for (index, path) in paths.iter().enumerate() {
             assert_eq!(tokio::fs::read_to_string(path).await?, format!("original-{index}"));
         }

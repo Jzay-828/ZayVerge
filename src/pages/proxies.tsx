@@ -1,7 +1,7 @@
 import { LanOutlined, LanRounded, WarningRounded } from '@mui/icons-material'
-import { Box, Button, ButtonGroup, Typography } from '@mui/material'
+import { Box, Typography } from '@mui/material'
 import { useLockFn } from 'ahooks'
-import { useCallback, useEffect, useReducer, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -13,18 +13,16 @@ import {
 } from '@/components/base'
 import { ProviderButton } from '@/components/proxy/provider-button'
 import { ProxyGroups } from '@/components/proxy/proxy-groups'
+import { useProfiles } from '@/hooks/use-profiles'
 import {
   useAppRefreshers,
   useClashConfigData,
 } from '@/providers/app-data-context'
-import {
-  getRuntimeProxyChainConfig,
-  patchClashMode,
-  updateProxyChainConfigInRuntime,
-} from '@/services/cmds'
+import { getRuntimeProxyChainConfig, patchClashMode } from '@/services/cmds'
 import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
-import { debugLog } from '@/utils/debug'
+import { applyProxyChain, type ChainTarget } from '@/services/proxy-chain'
+import { revalidateQuery, useQuery } from '@/services/query-client'
 
 const MODES = ['rule', 'global', 'direct'] as const
 type Mode = (typeof MODES)[number]
@@ -46,17 +44,16 @@ const ProxyPage = () => {
   })
   const [chainConfirmOpen, setChainConfirmOpen] = useState(false)
 
-  const [chainConfigData, dispatchChainConfigData] = useReducer(
-    (_: string | null, action: string | null) => action,
-    null as string | null,
-  )
-
   const { clashConfig } = useClashConfigData()
-  const { refreshClashConfig } = useAppRefreshers()
-
-  const updateChainConfigData = useCallback((value: string | null) => {
-    dispatchChainConfigData(value)
-  }, [])
+  const { refreshClashConfig, refreshProxy } = useAppRefreshers()
+  const { profiles } = useProfiles()
+  const [changingChain, setChangingChain] = useState(false)
+  const { data: applied, refetch: refreshChain } = useQuery({
+    queryKey: ['getRuntimeProxyChainConfig', profiles?.current],
+    queryFn: getRuntimeProxyChainConfig,
+    enabled: isChainMode,
+    refetchInterval: 15000,
+  })
 
   const normalizedMode = clashConfig?.mode?.toLowerCase()
   const curMode = isMode(normalizedMode) ? normalizedMode : undefined
@@ -80,68 +77,37 @@ const ProxyPage = () => {
     localStorage.setItem('proxy-chain-mode-enabled', enabled.toString())
   }
 
-  const onExitChainMode = useLockFn(async () => {
-    // 退出链式代理模式时，清除链式代理配置
+  const updateChain = useLockFn(async (target: ChainTarget | null) => {
+    setChangingChain(true)
     try {
-      debugLog('Exiting chain mode, clearing chain configuration')
-      const result = await mutate(() => updateProxyChainConfigInRuntime(null), {
-        id: 'update-proxy-chain-runtime',
-        errorNotice: false,
-      })
-      if (!result.ok) return
-      debugLog('Chain configuration cleared successfully')
+      await applyProxyChain(target)
+      return true
     } catch (error) {
-      console.error('Failed to clear chain configuration:', error)
-      showNotice.error(error)
-      return
+      showNotice.error(
+        target
+          ? 'proxies.page.chain.connectFailed'
+          : 'proxies.page.chain.disconnectFailed',
+        error,
+      )
+      return false
+    } finally {
+      await Promise.allSettled([
+        refreshChain(),
+        refreshProxy(),
+        revalidateQuery(['getRuntimeConfig']),
+      ])
+      setChangingChain(false)
     }
-    applyChainMode(false)
+  })
+
+  const onExitChainMode = useLockFn(async () => {
+    if (await updateChain(null)) applyChainMode(false)
   })
 
   const onToggleChainMode = () => {
     if (isChainMode) onExitChainMode().catch(() => {})
     else setChainConfirmOpen(true)
   }
-
-  // 当开启链式代理模式时，获取配置数据
-  useEffect(() => {
-    if (!isChainMode) {
-      updateChainConfigData(null)
-      return
-    }
-
-    let cancelled = false
-
-    const fetchChainConfig = async () => {
-      try {
-        const exitNode = localStorage.getItem('proxy-chain-exit-node')
-
-        if (!exitNode) {
-          console.error('No proxy chain exit node found in localStorage')
-          if (!cancelled) {
-            updateChainConfigData('')
-          }
-          return
-        }
-
-        const configData = await getRuntimeProxyChainConfig(exitNode)
-        if (!cancelled) {
-          updateChainConfigData(configData || '')
-        }
-      } catch (error) {
-        console.error('Failed to get runtime proxy chain config:', error)
-        if (!cancelled) {
-          updateChainConfigData('')
-        }
-      }
-    }
-
-    fetchChainConfig().catch(() => {})
-
-    return () => {
-      cancelled = true
-    }
-  }, [isChainMode, updateChainConfigData])
 
   useEffect(() => {
     if (normalizedMode && !isMode(normalizedMode)) {
@@ -180,16 +146,18 @@ const ProxyPage = () => {
             size="sm"
             options={MODES.map((mode) => ({
               value: mode,
+              disabled: changingChain,
               label: t(`proxies.page.modes.${mode}`),
             }))}
             value={curMode ?? 'rule'}
-            onChange={(mode) => void onChangeMode(mode)}
+            onChange={(mode) => onChangeMode(mode).catch(() => {})}
           />
 
           <LiquidGlassButton
             size="sm"
             variant={isChainMode ? 'prominent' : 'glass'}
             onClick={onToggleChainMode}
+            disabled={changingChain}
             style={{ marginLeft: 4 }}
             icon={
               isChainMode ? (
@@ -207,7 +175,7 @@ const ProxyPage = () => {
       <ProxyGroups
         mode={curMode ?? 'rule'}
         isChainMode={isChainMode}
-        chainConfigData={chainConfigData}
+        chain={{ applied, changing: changingChain, update: updateChain }}
         onExitChainMode={onExitChainMode}
       />
       <BaseDialog

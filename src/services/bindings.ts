@@ -24,7 +24,11 @@ export const commands = {
   getSystemHostname: () => __TAURI_INVOKE<string>('get_system_hostname'),
   restartApp: () => __TAURI_INVOKE<null>('restart_app'),
   checkAppUpdate: () =>
-    __TAURI_INVOKE<AppUpdateInfo | null>('check_app_update'),
+    __TAURI_INVOKE<{
+      version: string
+      body: string | null
+      date: string | null
+    } | null>('check_app_update'),
   installUpdate: (version: string, onEvent: Channel<DownloadEvent>) =>
     __TAURI_INVOKE<boolean>('install_update', { version, onEvent }),
   cancelUpdateDownload: () => __TAURI_INVOKE<void>('cancel_update_download'),
@@ -72,11 +76,21 @@ export const commands = {
   getProxyView: () => __TAURI_INVOKE<ProxyViewV1_Serialize>('get_proxy_view'),
   getRuntimeYaml: () => __TAURI_INVOKE<string>('get_runtime_yaml'),
   getRuntimeLogs: () => __TAURI_INVOKE<RuntimeLogs>('get_runtime_logs'),
-  getRuntimeProxyChainConfig: (proxyChainExitNode: string) =>
-    __TAURI_INVOKE<string>('get_runtime_proxy_chain_config', {
-      proxyChainExitNode,
-    }),
-  updateProxyChainConfigInRuntime: (proxyChainConfig: JsonValue | null) =>
+  getRuntimeProxyChainConfig: () =>
+    __TAURI_INVOKE<{
+      group: string
+      nodes: string[]
+      /**  None restores automatic selection for an unpinned URLTest group. */
+      previous: string | null
+    } | null>('get_runtime_proxy_chain_config'),
+  updateProxyChainConfigInRuntime: (
+    proxyChainConfig: {
+      group: string
+      nodes: string[]
+      /**  None restores automatic selection for an unpinned URLTest group. */
+      previous: string | null
+    } | null,
+  ) =>
     __TAURI_INVOKE<ValidationOutcome>('update_proxy_chain_config_in_runtime', {
       proxyChainConfig,
     }),
@@ -205,8 +219,16 @@ export const commands = {
   readProfileFile: (index: string) =>
     __TAURI_INVOKE<string>('read_profile_file', { index }),
   /**  保存profiles的配置 */
-  saveProfileFile: (index: string, fileData: string | null) =>
-    __TAURI_INVOKE<ValidationOutcome>('save_profile_file', { index, fileData }),
+  saveProfileFile: (
+    index: string,
+    fileData: string | null,
+    expectedContent: string | null,
+  ) =>
+    __TAURI_INVOKE<ValidationOutcome>('save_profile_file', {
+      index,
+      fileData,
+      expectedContent,
+    }),
   getNextUpdateTime: (uid: string) =>
     __TAURI_INVOKE<number | null>('get_next_update_time', { uid }),
   createLocalBackup: () => __TAURI_INVOKE<null>('create_local_backup'),
@@ -253,46 +275,17 @@ export type AiServiceCheck = {
   check_time: string
 }
 
-export type NodeAiCheckResult = {
-  node_name: string
-  resolved_node: string
-  exit_ip: string | null
-  country: string | null
-  country_code: string | null
-  city: string | null
-  isp: string | null
-  asn: string | null
-  ai_checks: AiServiceCheck[]
-  check_time: string
-}
-
-export type NetworkDiagnostics = {
-  exit_ip: string | null
-  country: string | null
-  country_code: string | null
-  city: string | null
-  isp: string | null
-  asn: string | null
-  ipv6_enabled_in_clash: boolean
-  ipv6_direct_exposed: boolean
-  direct_ipv6: string | null
-  tun_enabled: boolean
-  dns_enhanced_mode: string | null
-  ai_checks: AiServiceCheck[]
-  check_time: string
-}
-
-export type ProxyBandwidthResult = {
-  node_name: string
-  mbps: number
-  bytes: number
-  duration_ms: number
-  source: string
-}
 export type AppUpdateInfo = {
   version: string
   body: string | null
   date: string | null
+}
+
+export type AppliedProxyChain = {
+  group: string
+  nodes: string[]
+  /**  None restores automatic selection for an unpinned URLTest group. */
+  previous: string | null
 }
 
 export type AutoProxy = {
@@ -500,6 +493,10 @@ export type IVerge_Deserialize = {
   /**  代理页面自动滚动延迟（毫秒） */
   hover_jump_navigator_delay?: number | null
   enable_external_controller?: boolean | null
+  /**
+   *  Whether to use the Windows/OS system service (`clash_verge_service`).
+   *  Defaults to `true` on fresh installs for seamless service/TUN support.
+   */
   enable_service_mode?: boolean | null
   tray_icon?: string | null
   verge_redir_port?: number | null
@@ -593,7 +590,11 @@ export type IVerge_Serialize = {
   /**  代理页面自动滚动延迟（毫秒） */
   hover_jump_navigator_delay: number | null
   enable_external_controller: boolean | null
-  enable_service_mode?: boolean | null
+  /**
+   *  Whether to use the Windows/OS system service (`clash_verge_service`).
+   *  Defaults to `true` on fresh installs for seamless service/TUN support.
+   */
+  enable_service_mode: boolean | null
   tray_icon?: string | null
   verge_redir_port?: number | null
   verge_redir_enabled?: boolean | null
@@ -645,10 +646,39 @@ export type LocalBackupFile = {
   content_length: number
 }
 
+export type NetworkDiagnostics = {
+  exit_ip: string | null
+  country: string | null
+  country_code: string | null
+  city: string | null
+  isp: string | null
+  asn: string | null
+  ipv6_enabled_in_clash: boolean
+  ipv6_direct_exposed: boolean
+  direct_ipv6: string | null
+  tun_enabled: boolean
+  dns_enhanced_mode: string | null
+  ai_checks: AiServiceCheck[]
+  check_time: string
+}
+
 export type NetworkInterfaceView = {
   name: string
   addr: InterfaceAddress[]
   mac_addr: string | null
+}
+
+export type NodeAiCheckResult = {
+  node_name: string
+  resolved_node: string
+  exit_ip: string | null
+  country: string | null
+  country_code: string | null
+  city: string | null
+  isp: string | null
+  asn: string | null
+  ai_checks: AiServiceCheck[]
+  check_time: string
 }
 
 export type NoticeStatus =
@@ -863,6 +893,14 @@ export type ProfileSelection = {
 
 export type ProfileUpdatePayload = {
   uid: string
+}
+
+export type ProxyBandwidthResult = {
+  node_name: string
+  mbps: number | null
+  bytes: number
+  duration_ms: number
+  source: string
 }
 
 export type ProxyCapabilities = {
@@ -1114,5 +1152,3 @@ export type WebDavFile = {
 }
 
 export type YamlMapping = { [key in string]: JsonValue }
-
-export type YamlValue = JsonValue

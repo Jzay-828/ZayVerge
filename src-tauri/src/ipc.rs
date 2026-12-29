@@ -113,10 +113,6 @@ pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
 #[serde(transparent)]
 pub struct YamlMapping(#[specta(type = std::collections::HashMap<String, JsonValue>)] pub serde_yaml_ng::Mapping);
 
-#[derive(serde::Serialize, serde::Deserialize, specta::Type)]
-#[serde(transparent)]
-pub struct YamlValue(#[specta(type = JsonValue)] pub serde_yaml_ng::Value);
-
 #[derive(serde::Serialize, specta::Type)]
 pub struct WebDavFile {
     pub href: String,

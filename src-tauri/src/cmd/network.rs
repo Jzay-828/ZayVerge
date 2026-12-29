@@ -33,6 +33,9 @@ pub async fn get_sys_proxy() -> CmdResult<SystemProxy> {
 #[specta::specta]
 pub async fn get_auto_proxy() -> CmdResult<AutoProxy> {
     Sysopt::global().wait_idle().await;
+    #[cfg(windows)]
+    let auto_proxy = Sysopt::global().auto_proxy().await.stringify_err()?;
+    #[cfg(not(windows))]
     let auto_proxy = match Autoproxy::get_auto_proxy() {
         Err(error) if proxy_control::is_missing_network_service(&error) => Autoproxy::default(),
         other => other.stringify_err()?,

@@ -141,13 +141,23 @@ impl CoreManager {
         Ok(ConfigUpdateGuard(self))
     }
 
-    pub(crate) async fn update_config_in_patch(&self, _update: &ConfigUpdateGuard<'_>) -> Result<()> {
+    pub(crate) async fn update_config_in_patch(&self, update: &ConfigUpdateGuard<'_>) -> Result<()> {
+        self.update_config_with_candidate(update, Config::generate(), std::future::ready(Ok(())))
+            .await
+    }
+
+    pub(crate) async fn update_config_with_candidate(
+        &self,
+        _update: &ConfigUpdateGuard<'_>,
+        generate: impl Future<Output = Result<()>>,
+        persist: impl Future<Output = Result<()>>,
+    ) -> Result<()> {
         if handle::Handle::global().is_exiting() {
             anyhow::bail!("application is exiting");
         }
         self.set_last_update(Instant::now());
-        Config::generate().await?;
-        let outcome = self.validate_and_apply_draft().await?;
+        generate.await?;
+        let outcome = self.validate_and_apply_draft(persist).await?;
         if outcome.is_valid() {
             Ok(())
         } else {
@@ -165,6 +175,7 @@ impl CoreManager {
             *d = IRuntime {
                 config: Some(clash_config.to_owned()),
                 dns_override: None,
+                proxy_chain: None,
                 exists_keys: HashSet::new(),
                 chain_logs: Default::default(),
             }
@@ -308,7 +319,7 @@ impl CoreManager {
 
     pub(crate) async fn update_runtime_config<F>(&self, f: F) -> Result<ValidationOutcome>
     where
-        F: FnOnce(&mut IRuntime),
+        F: FnOnce(&mut IRuntime) -> Result<bool>,
     {
         if !self.try_start_config_update() {
             logging!(debug, Type::Core, "Configuration update is already running");
@@ -320,7 +331,9 @@ impl CoreManager {
 
         let runtime = Config::runtime().await;
         let transaction = DraftTransaction::begin(vec![&runtime])?;
-        runtime.edit_draft(f);
+        if !runtime.edit_draft(f)? {
+            return Ok(ValidationOutcome::Valid);
+        }
         self.validate_and_apply(transaction).await
     }
 
@@ -328,7 +341,7 @@ impl CoreManager {
     async fn validate_and_apply(&self, transaction: DraftTransaction<'_>) -> Result<ValidationOutcome> {
         let runtime = Config::runtime().await;
         let original_runtime = runtime.data_arc();
-        let outcome = match self.validate_and_apply_draft().await {
+        let outcome = match self.validate_and_apply_draft(std::future::ready(Ok(()))).await {
             Ok(outcome) => outcome,
             Err(error) => {
                 transaction.rollback();
@@ -344,7 +357,7 @@ impl CoreManager {
         Ok(outcome)
     }
 
-    async fn validate_and_apply_draft(&self) -> Result<ValidationOutcome> {
+    async fn validate_and_apply_draft(&self, persist: impl Future<Output = Result<()>>) -> Result<ValidationOutcome> {
         // One serialization feeds check and run files; the core never applies unvalidated bytes.
         let yaml = Config::runtime_config_yaml().await?;
         let outcome = CoreConfigValidator::global()
@@ -354,6 +367,7 @@ impl CoreManager {
             return Ok(outcome);
         }
 
+        persist.await?;
         let run_path = Config::write_runtime_file(&yaml).await?;
         let previous = self.current_core_readiness_generation();
         let result = self.apply_config(run_path).await;

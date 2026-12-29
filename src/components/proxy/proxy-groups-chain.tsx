@@ -16,25 +16,27 @@ import {
   type MouseEvent,
   type RefObject,
   useCallback,
-  useEffect,
   useMemo,
   useState,
 } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { useProxiesData } from '@/providers/app-data-context'
-import { updateProxyChainConfigInRuntime } from '@/services/cmds'
-import { mutate } from '@/services/mutate'
 import {
   isInteractableMember,
   type ProxyGroupView,
   type ResolvedProxyMember,
 } from '@/types/proxy-view'
 
+import { BaseEmpty } from '../base'
 import { ScrollTopButton } from '../layout/scroll-top-button'
 
 import { ProxyChain } from './proxy-chain'
-import { type ProxyChainItem, rebindProxyChainItems } from './proxy-chain-model'
+import {
+  type ChainController,
+  type ProxyChainItem,
+  rebindProxyChainItems,
+} from './proxy-chain-model'
 import { ProxyRender } from './proxy-render'
 import type { HeadState } from './use-head-state'
 import {
@@ -76,9 +78,9 @@ interface GroupSelectMenuProps {
 
 interface ProxyGroupsChainProps {
   mode: string
-  chainConfigData?: string | null
+  chain: ChainController
   onExitChainMode: () => void
-  availableGroups: any[]
+  availableGroups: ProxyGroupView[]
   activeSelectedGroup: string | null
   showScrollTop: boolean
 
@@ -305,7 +307,7 @@ export function ProxyGroupsChain(props: ProxyGroupsChainProps) {
   const { t } = useTranslation()
   const {
     mode,
-    chainConfigData,
+    chain,
     onExitChainMode,
     availableGroups,
     activeSelectedGroup,
@@ -325,18 +327,16 @@ export function ProxyGroupsChain(props: ProxyGroupsChainProps) {
   const { proxyView } = useProxiesData()
   const { onDragEnd: onHeaderDragEnd } = useProxyGroupHeaderLayout()
 
-  // Chain-specific state
-  const [proxyChain, setProxyChain] = useState<ProxyChainItem[]>(() => {
-    try {
-      const saved = localStorage.getItem('proxy-chain-items')
-      if (saved) {
-        return JSON.parse(saved)
-      }
-    } catch {
-      // ignore
-    }
-    return []
-  })
+  const [draft, setDraft] = useState<ProxyChainItem[] | null>(null)
+  const groupName = mode === 'global' ? 'GLOBAL' : activeSelectedGroup
+  const proxyChain = useMemo<ProxyChainItem[]>(
+    () =>
+      draft ??
+      (chain.applied?.group === groupName
+        ? chain.applied.nodes.map((name) => ({ id: name, name }))
+        : []),
+    [draft, chain.applied, groupName],
+  )
 
   const candidateNodes = useMemo(
     () =>
@@ -360,22 +360,6 @@ export function ProxyGroupsChain(props: ProxyGroupsChainProps) {
           })),
     [candidateNodes, proxyChain, proxyView],
   )
-
-  useEffect(() => {
-    if (currentProxyChain.length > 0) {
-      const persistedChain = currentProxyChain.map(
-        ({ id, name, type, delay }) => ({
-          id,
-          name,
-          type,
-          delay,
-        }),
-      )
-      localStorage.setItem('proxy-chain-items', JSON.stringify(persistedChain))
-    } else {
-      localStorage.removeItem('proxy-chain-items')
-    }
-  }, [currentProxyChain])
 
   const [ruleMenuAnchor, setRuleMenuAnchor] = useState<null | HTMLElement>(null)
   const [duplicateWarning, setDuplicateWarning] = useState<{
@@ -402,24 +386,7 @@ export function ProxyGroupsChain(props: ProxyGroupsChainProps) {
     setRuleMenuAnchor(null)
   }
 
-  const handleGroupSelect = async (groupName: string) => {
-    if (mode === 'rule') {
-      try {
-        const result = await mutate(
-          () => updateProxyChainConfigInRuntime(null),
-          {
-            id: 'update-proxy-chain-runtime',
-          },
-        )
-        if (!result.ok) return
-      } catch {
-        return
-      }
-      localStorage.removeItem('proxy-chain-group')
-      localStorage.removeItem('proxy-chain-exit-node')
-      localStorage.removeItem('proxy-chain-items')
-      setProxyChain([])
-    }
+  const handleGroupSelect = (groupName: string) => {
     onGroupSelect(groupName)
     handleGroupMenuClose()
   }
@@ -430,45 +397,33 @@ export function ProxyGroupsChain(props: ProxyGroupsChainProps) {
 
   const handleChangeProxy = useCallback(
     (_group: ProxyGroupView, member: ResolvedProxyMember) => {
-      if (!isInteractableMember(member) || member.kind !== 'node') return
+      if (
+        chain.changing ||
+        !isInteractableMember(member) ||
+        member.kind !== 'node'
+      )
+        return
       const { node } = member
-      setProxyChain((prev) => {
-        const current = proxyView
-          ? rebindProxyChainItems(prev, candidateNodes, proxyView)
-          : prev
-        if (
-          current.some(
-            (item) =>
-              item.recordId !== undefined && item.recordId === node.recordId,
-          )
-        ) {
-          const warningMessage = t('proxies.page.chain.duplicateNode')
-          setDuplicateWarning({
-            open: true,
-            message: warningMessage,
-          })
-          return prev // 返回原来的状态，不做任何更改
-        }
-
-        // 安全获取延迟数据，如果没有延迟数据则设为 undefined
-        const delay =
-          node.history.length > 0
-            ? node.history[node.history.length - 1].delay
-            : undefined
-
-        const chainItem: ProxyChainItem = {
-          id: `${node.name}_${Date.now()}`,
+      if (currentProxyChain.some((item) => item.name === node.name)) {
+        setDuplicateWarning({
+          open: true,
+          message: t('proxies.page.chain.duplicateNode'),
+        })
+        return
+      }
+      setDraft([
+        ...currentProxyChain,
+        {
+          id: node.name,
           name: node.name,
           recordId: node.recordId,
           source: node.source,
           type: node.type,
-          delay,
-        }
-
-        return [...current, chainItem]
-      })
+          delay: node.history.at(-1)?.delay,
+        },
+      ])
     },
-    [candidateNodes, proxyView, t],
+    [chain.changing, currentProxyChain, t],
   )
 
   // Render virtual list for chain mode
@@ -505,13 +460,17 @@ export function ProxyGroupsChain(props: ProxyGroupsChainProps) {
               title={t('proxies.page.rules.title')}
               selectLabel={t('proxies.page.rules.select')}
               currentGroup={currentGroup}
-              canSelectGroup={availableGroups.length > 0}
+              canSelectGroup={!chain.changing && availableGroups.length > 0}
               onMenuOpen={handleGroupMenuOpen}
             />
           )}
 
-          {renderProxyList(
-            showRuleHeader ? 'calc(100% - 80px)' : 'calc(100% - 14px)',
+          {renderList.length === 0 ? (
+            <BaseEmpty textKey="proxies.page.empty.noProxies" />
+          ) : (
+            renderProxyList(
+              showRuleHeader ? 'calc(100% - 80px)' : 'calc(100% - 14px)',
+            )
           )}
           <ScrollTopButton show={showScrollTop} onClick={onScrollToTop} />
         </Box>
@@ -519,10 +478,11 @@ export function ProxyGroupsChain(props: ProxyGroupsChainProps) {
         <Box sx={{ width: '400px', minWidth: '300px' }}>
           <ProxyChain
             proxyChain={currentProxyChain}
-            onUpdateChain={setProxyChain}
-            chainConfigData={chainConfigData}
-            mode={mode}
-            selectedGroup={activeSelectedGroup}
+            onUpdateChain={setDraft}
+            chain={chain}
+            group={
+              mode === 'global' ? (proxyView?.global ?? null) : currentGroup
+            }
             onExitChainMode={onExitChainMode}
           />
         </Box>

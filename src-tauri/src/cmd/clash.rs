@@ -1,7 +1,7 @@
 use super::{CmdResult, CommandFailure, WithErrorCode as _, proxy_aware_coded_error, proxy_aware_error};
 use crate::core::notify::NoticeStatus;
 use crate::feat;
-use crate::utils::{dirs, yaml_emitter};
+use crate::utils::dirs;
 use crate::{
     cmd::StringifyErr as _,
     config::{ClashInfo, Config, profiles::profiles_save_file_safe},
@@ -127,16 +127,9 @@ pub async fn test_delay(url: std::string::String) -> CmdResult<u32> {
 #[tauri::command]
 #[specta::specta]
 pub async fn save_dns_config(dns_config: crate::ipc::YamlMapping) -> CmdResult {
-    use crate::utils::dirs;
-    use tokio::fs;
-
-    let dns_path = dirs::app_home_dir().stringify_err()?.join(constants::files::DNS_CONFIG);
-
-    let yaml_str = yaml_emitter::to_mihomo_config_string(&dns_config.0).stringify_err()?;
-    fs::write(&dns_path, yaml_str).await.stringify_err()?;
-    logging!(info, Type::Config, "DNS config saved to {dns_path:?}");
-
-    Ok(())
+    feat::save_dns_config(dns_config.0)
+        .await
+        .map_err(|error| proxy_aware_error(&error))
 }
 
 #[tauri::command]
@@ -215,6 +208,7 @@ pub async fn get_dns_config_content() -> CmdResult<Option<std::string::String>> 
     use crate::utils::dirs;
     use tokio::fs;
 
+    let _config_write = Config::lock_config_write().await;
     let dns_path = dirs::app_home_dir().stringify_err()?.join(constants::files::DNS_CONFIG);
 
     match fs::read_to_string(&dns_path).await {

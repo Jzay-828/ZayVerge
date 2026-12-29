@@ -38,7 +38,7 @@ export const useSystemProxyState = () => {
     if (proxy_auto_config) {
       if (!autoproxy?.enable) return false
       if (!pacPort) return false
-      return autoproxy.url === `http://${host}:${pacPort}/commands/pac`
+      return autoproxy.url === `http://127.0.0.1:${pacPort}/commands/pac`
     } else {
       if (!sysproxy?.enable) return false
       return sysproxy.server === `${host}:${displayedMixedPort}`

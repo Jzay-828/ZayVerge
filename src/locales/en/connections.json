@@ -38,6 +38,7 @@
       "undoRule": "Undo",
       "ruleUndone": "Reverted rule: {{rule}}",
       "ruleUndoFailed": "Failed to revert rule",
+      "ruleEditConflict": "The routing rules changed. Your latest edits were kept. Check the rules and try again.",
       "pauseRefresh": "Pause live refresh",
       "resumeRefresh": "Resume live refresh"
     },

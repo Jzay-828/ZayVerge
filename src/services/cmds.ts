@@ -6,6 +6,7 @@ import { debugLog } from '@/utils/debug'
 
 import { commands } from './bindings'
 import type {
+  AppliedProxyChain,
   DownloadEvent,
   JsonValue,
   ListenerProbe,
@@ -74,8 +75,17 @@ export async function readProfileFile(index: string) {
   return commands.readProfileFile(index)
 }
 
-export async function saveProfileFile(index: string, fileData: string) {
-  return (await commands.saveProfileFile(index, fileData)).status === 'valid'
+export async function saveProfileFile(
+  index: string,
+  fileData: string,
+  expectedContent: string | null = null,
+) {
+  const outcome = await commands.saveProfileFile(
+    index,
+    fileData,
+    expectedContent,
+  )
+  return outcome.status === 'valid'
 }
 
 export async function importProfile(url: string, option?: IProfileOption) {
@@ -131,16 +141,15 @@ export async function getRuntimeLogs() {
   return commands.getRuntimeLogs()
 }
 
-export async function getRuntimeProxyChainConfig(proxyChainExitNode: string) {
-  return commands.getRuntimeProxyChainConfig(proxyChainExitNode)
+export async function getRuntimeProxyChainConfig() {
+  return commands.getRuntimeProxyChainConfig()
 }
 
 export async function updateProxyChainConfigInRuntime(
-  proxyChainConfig: unknown,
+  proxyChainConfig: AppliedProxyChain | null,
 ) {
-  const outcome = await commands.updateProxyChainConfigInRuntime(
-    proxyChainConfig == null ? null : (proxyChainConfig as JsonValue),
-  )
+  const outcome =
+    await commands.updateProxyChainConfigInRuntime(proxyChainConfig)
   if (outcome.status === 'invalid') throw new Error(outcome.message)
   if (outcome.status === 'skipped') {
     throw new Error(`Proxy chain validation skipped: ${outcome.reason}`)
@@ -222,14 +231,6 @@ export async function getDnsConfigContent() {
 
 export async function saveDnsConfig(dnsConfig: Record<string, unknown>) {
   return commands.saveDnsConfig(dnsConfig as Record<string, JsonValue>)
-}
-
-export async function validateDnsConfig() {
-  return commands.validateDnsConfig()
-}
-
-export async function applyDnsConfig(apply: boolean) {
-  return commands.applyDnsConfig(apply)
 }
 
 export async function takeDnsOverrideNotice() {

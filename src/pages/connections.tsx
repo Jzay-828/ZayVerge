@@ -69,6 +69,7 @@ import {
   collectMatchingConnectionIds,
   extractHostTarget,
   extractProcessTarget,
+  isRuleEditConflict,
   resolvePrimaryProxyGroup,
   undoQuickRule,
   type QuickRuleTarget,
@@ -243,7 +244,7 @@ const ConnectionsPage = () => {
           connectionsType === 'closed'
             ? []
             : collectMatchingConnectionIds(activeList, target)
-        const { ruleLine, rulesUid, previousYaml } = await applyQuickRule({
+        const applied = await applyQuickRule({
           target,
           policy,
           closeConnectionId:
@@ -253,27 +254,36 @@ const ConnectionsPage = () => {
         await refreshRules()
         showNotice.success(
           'connections.components.actions.ruleAdded',
-          { rule: ruleLine },
+          { rule: applied.ruleLine },
           6000,
-          noticeAction(t('connections.components.actions.undoRule'), async () => {
-            try {
-              const reverted = await undoQuickRule(rulesUid, previousYaml)
-              if (reverted) {
+          noticeAction(
+            t('connections.components.actions.undoRule'),
+            async () => {
+              try {
+                await undoQuickRule(applied)
                 await refreshRules()
                 showNotice.info('connections.components.actions.ruleUndone', {
-                  rule: ruleLine,
+                  rule: applied.ruleLine,
                 })
+              } catch (undoErr) {
+                if (isRuleEditConflict(undoErr)) {
+                  showNotice.error(
+                    'connections.components.actions.ruleEditConflict',
+                  )
+                  return
+                }
+                showNotice.error(
+                  'connections.components.actions.ruleUndoFailed',
+                  undoErr,
+                )
               }
-            } catch (undoErr) {
-              showNotice.error(
-                'connections.components.actions.ruleUndoFailed',
-                undoErr,
-              )
-            }
-          }),
+            },
+          ),
         )
       } catch (error: any) {
-        if (error?.message === 'NO_RULES_PROFILE') {
+        if (isRuleEditConflict(error)) {
+          showNotice.error('connections.components.actions.ruleEditConflict')
+        } else if (error?.message === 'NO_RULES_PROFILE') {
           showNotice.error('connections.components.actions.noRulesProfile')
         } else {
           showNotice.error(

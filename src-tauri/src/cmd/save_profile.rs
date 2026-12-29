@@ -1,4 +1,4 @@
-use super::CmdResult;
+use super::{CmdResult, coded_error};
 use crate::{
     cmd::StringifyErr as _,
     cmd::validate::{ValidationNoticeTarget, handle_validation_notice},
@@ -20,6 +20,7 @@ use tokio::fs;
 pub async fn save_profile_file(
     index: std::string::String,
     file_data: Option<std::string::String>,
+    expected_content: Option<std::string::String>,
 ) -> CmdResult<ValidationOutcome> {
     let index: String = index.into();
     let file_data = file_data.map(String::from);
@@ -85,6 +86,15 @@ pub async fn save_profile_file(
     } else {
         String::new()
     };
+    if expected_content
+        .as_deref()
+        .is_some_and(|expected| expected != original_content.as_str())
+    {
+        return Err(coded_error(
+            "PROFILE_EDIT_CONFLICT",
+            "The profile changed during editing. Reload it and try again.",
+        ));
+    }
 
     // For non-seq files, validate syntax in a staging temp file before overwriting the live profile
     if !is_seq_file {

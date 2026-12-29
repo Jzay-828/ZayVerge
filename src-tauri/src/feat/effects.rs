@@ -84,6 +84,7 @@ verge_registry! {
     proxy_guard_duration => [SystemProxy];
     proxy_auto_config => [SystemProxy];
     pac_file_content => [SystemProxy];
+    pac_template_migrated => NoEffect;
     proxy_host => [SystemProxy];
     theme_setting => NoEffect;
     web_ui_list => NoEffect;

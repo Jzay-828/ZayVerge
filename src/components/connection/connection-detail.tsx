@@ -26,6 +26,7 @@ import {
   applyQuickRule,
   extractHostTarget,
   extractProcessTarget,
+  isRuleEditConflict,
   resolvePrimaryProxyGroup,
   type QuickRuleTarget,
 } from '@/utils/quick-rule'
@@ -164,7 +165,7 @@ const InnerConnectionDetail = ({ data, closed, onClose }: InnerProps) => {
       try {
         const policy =
           mode === 'PROXY' ? await resolvePrimaryProxyGroup() : mode
-        const ruleLine = await applyQuickRule({
+        const { ruleLine } = await applyQuickRule({
           target,
           policy,
           closeConnectionId: closed ? undefined : data.id,
@@ -175,7 +176,9 @@ const InnerConnectionDetail = ({ data, closed, onClose }: InnerProps) => {
         })
         onClose?.()
       } catch (error: any) {
-        if (error?.message === 'NO_RULES_PROFILE') {
+        if (isRuleEditConflict(error)) {
+          showNotice.error('connections.components.actions.ruleEditConflict')
+        } else if (error?.message === 'NO_RULES_PROFILE') {
           showNotice.error('connections.components.actions.noRulesProfile')
         } else {
           showNotice.error(

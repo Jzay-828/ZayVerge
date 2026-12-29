@@ -109,6 +109,8 @@ pub struct IVerge {
     pub proxy_auto_config: Option<bool>,
     #[specta(type = Option<std::string::String>)]
     pub pac_file_content: Option<String>,
+    #[specta(skip)]
+    pub(crate) pac_template_migrated: bool,
     #[specta(type = Option<std::string::String>)]
     pub proxy_host: Option<String>,
 
@@ -307,6 +309,7 @@ impl IVerge {
         }
 
         if needs_fix {
+            config.restore_pac_template();
             logging!(debug, Type::Config, "正在保存修正后的配置文件...");
             help::save_yaml(&config_path, &config, Some("# ZayVerge Config")).await?;
             logging!(info, Type::Config, "配置文件修正完成，需要重新加载配置");
@@ -342,6 +345,41 @@ impl IVerge {
         matches!(self.enable_service_mode, Some(true))
     }
 
+    pub(crate) fn render_pac(&self, mixed_port: u16) -> std::string::String {
+        self.pac_file_content
+            .as_deref()
+            .unwrap_or(DEFAULT_PAC)
+            .replace("%proxy_host%", self.proxy_host.as_deref().unwrap_or("127.0.0.1"))
+            .replace("%mixed-port%", &mixed_port.to_string())
+    }
+
+    fn restore_pac_template(&mut self) {
+        if self.pac_template_migrated {
+            return;
+        }
+        self.pac_template_migrated = true;
+        let Some(content) = self.pac_file_content.as_deref() else {
+            return;
+        };
+        // Older editors saved the expanded stock script. Never rewrite individual endpoints in custom scripts.
+        let Some((_, endpoint)) = content.split_once("PROXY ") else {
+            return;
+        };
+        let Some((host, port)) = endpoint.split(';').next().and_then(|address| address.rsplit_once(':')) else {
+            return;
+        };
+        if (host == "127.0.0.1" || Some(host) == self.proxy_host.as_deref())
+            && (port == "%mixed-port%" || port.parse::<u16>().is_ok())
+            && content.trim_end_matches('\n')
+                == DEFAULT_PAC
+                    .replace("%proxy_host%", host)
+                    .replace("%mixed-port%", port)
+                    .trim_end_matches('\n')
+        {
+            self.pac_file_content = Some(DEFAULT_PAC.into());
+        }
+    }
+
     pub async fn new() -> Self {
         match dirs::verge_path() {
             Ok(path) => match help::read_yaml::<Self>(&path).await {
@@ -351,6 +389,7 @@ impl IVerge {
                     {
                         config.start_page = Some(String::from("/"));
                     }
+                    config.restore_pac_template();
                     config
                 }
                 Err(err) => {
@@ -397,6 +436,7 @@ impl IVerge {
             enable_system_proxy: Some(false),
             proxy_auto_config: Some(false),
             pac_file_content: Some(DEFAULT_PAC.into()),
+            pac_template_migrated: true,
             proxy_host: Some("127.0.0.1".into()),
             #[cfg(not(target_os = "windows"))]
             verge_redir_port: Some(7895),
@@ -556,5 +596,39 @@ impl IVerge {
         } else {
             LevelFilter::Info
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stock_pac_follows_endpoint_changes_without_rewriting_custom_ports() {
+        let mut config = IVerge::default();
+        let old = config.render_pac(7897);
+        config.pac_file_content = Some(old.trim_end().into());
+        config.restore_pac_template();
+        config.proxy_host = Some("[::1]".into());
+        let updated = config.render_pac(17897);
+        assert!(updated.contains("PROXY [::1]:17897; SOCKS5 [::1]:17897;"));
+        assert_eq!(config.render_pac(7897).matches("[::1]:7897").count(), 2);
+
+        config.pac_file_content = Some(old.clone().into());
+        config.restore_pac_template();
+        assert_eq!(config.render_pac(17897), old);
+
+        let custom = old.replace("SOCKS5 127.0.0.1:7897", "SOCKS5 %proxy_host%:%mixed-port%");
+        let mut config = IVerge {
+            pac_file_content: Some(custom.into()),
+            proxy_host: Some("[::1]".into()),
+            ..IVerge::default()
+        };
+        config.restore_pac_template();
+        assert!(
+            config
+                .render_pac(17897)
+                .contains("PROXY 127.0.0.1:7897; SOCKS5 [::1]:17897;")
+        );
     }
 }

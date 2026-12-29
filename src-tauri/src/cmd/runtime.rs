@@ -1,5 +1,10 @@
 use super::CmdResult;
-use crate::{cmd::StringifyErr as _, config::Config, core::CoreManager, utils::yaml_emitter};
+use crate::{
+    cmd::StringifyErr as _,
+    config::{Config, runtime::AppliedProxyChain},
+    core::CoreManager,
+    utils::yaml_emitter,
+};
 use anyhow::{Context as _, anyhow};
 use smartstring::alias::String;
 use std::collections::HashMap;
@@ -49,69 +54,20 @@ pub fn take_discarded_keys_notice() -> Option<std::string::String> {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_runtime_proxy_chain_config(
-    proxy_chain_exit_node: std::string::String,
-) -> CmdResult<std::string::String> {
-    let runtime = Config::runtime().await;
-    let runtime = runtime.latest_arc();
-
-    let config = runtime
-        .config
+pub async fn get_runtime_proxy_chain_config() -> Option<AppliedProxyChain> {
+    Config::runtime()
+        .await
+        .data_arc()
+        .proxy_chain
         .as_ref()
-        .ok_or_else(|| anyhow!("failed to parse config to yaml file"))
-        .stringify_err()?;
-
-    if let Some(serde_yaml_ng::Value::Sequence(proxies)) = config.get("proxies") {
-        let mut proxy_name = Some(Some(proxy_chain_exit_node.as_str()));
-        let mut proxies_chain = Vec::new();
-        let mut visited = std::collections::HashSet::new();
-
-        while let Some(proxy) = proxies.iter().find(|proxy| {
-            if let serde_yaml_ng::Value::Mapping(proxy_map) = proxy {
-                proxy_map.get("name").map(|x| x.as_str()) == proxy_name && proxy_map.get("dialer-proxy").is_some()
-            } else {
-                false
-            }
-        }) {
-            if let Some(Some(name)) = proxy_name
-                && !visited.insert(name)
-            {
-                break;
-            }
-            proxies_chain.push(proxy);
-            proxy_name = proxy.get("dialer-proxy").map(|x| x.as_str());
-        }
-
-        if let Some(Some(name)) = proxy_name
-            && !visited.contains(name)
-            && let Some(entry_proxy) = proxies
-                .iter()
-                .find(|proxy| proxy.get("name").map(|x| x.as_str()) == proxy_name)
-            && !proxies_chain.is_empty()
-        {
-            proxies_chain.push(entry_proxy);
-        }
-
-        proxies_chain.reverse();
-
-        let mut config: HashMap<String, Vec<&serde_yaml_ng::Value>> = HashMap::new();
-
-        config.insert("proxies".into(), proxies_chain);
-
-        yaml_emitter::to_mihomo_config_string(&config)
-            .context("YAML generation failed")
-            .stringify_err()
-    } else {
-        Err("failed to get proxies or proxy-groups".into())
-    }
+        .map(|chain| chain.applied.clone())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn update_proxy_chain_config_in_runtime(
-    proxy_chain_config: Option<crate::ipc::YamlValue>,
+    proxy_chain_config: Option<AppliedProxyChain>,
 ) -> CmdResult<crate::core::validate::ValidationOutcome> {
-    let proxy_chain_config = proxy_chain_config.map(|value| value.0);
     CoreManager::global()
         .update_runtime_config(|d| d.update_proxy_chain_config(proxy_chain_config))
         .await
